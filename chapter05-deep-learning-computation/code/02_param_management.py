@@ -28,3 +28,27 @@ class NestMLP(nn.Module):
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         return self.net(X) @ self.shared[0]
+
+
+def init_normal(m: nn.Module) -> None:
+    """把每个 Linear 的权重初始化成 N(0, 0.01)，偏置清零。"""
+    if isinstance(m, nn.Linear):
+        nn.init.normal_(m.weight, mean=0.0, std=0.01)
+        nn.init.zeros_(m.bias)
+
+
+def init_xavier(m: nn.Module) -> None:
+    """Xavier 初始化：方差 2/(fan_in+fan_out)。第 4 章推过这个式子。"""
+    if isinstance(m, nn.Linear):
+        nn.init.xavier_uniform_(m.weight)
+        nn.init.zeros_(m.bias)
+
+
+def show_params(net: nn.Module) -> None:
+    """打印每个参数的名字、形状、是否可训练，最后汇总个数。"""
+    total = 0
+    for name, p in net.named_parameters():
+        print(f"  {name:<16} {str(tuple(p.shape)):<12} "
+              f"requires_grad={p.requires_grad} numel={p.numel()}")
+        total += p.numel()
+    print(f"  参数张量个数: {len(list(net.parameters()))}, 元素总数: {total}")
