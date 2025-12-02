@@ -34,3 +34,42 @@ class MyLinear(nn.Module):
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         return X @ self.weight + self.bias
+
+
+class MySequential(nn.Module):
+    """最简容器：按顺序存子模块，前向时依次调用。
+
+    关键是 add_module：它把模块写进 self._modules，
+    parameters() 才能递归找到它们。换成 self.layers = list(args) 就全丢了。
+    """
+
+    def __init__(self, *args: nn.Module):
+        super().__init__()
+        for idx, module in enumerate(args):
+            self.add_module(str(idx), module)
+
+    def forward(self, X: torch.Tensor) -> torch.Tensor:
+        # _modules 是 OrderedDict，按插入顺序遍历
+        for module in self._modules.values():
+            X = module(X)
+        return X
+
+
+class MLPBlock(nn.Module):
+    """第一版：把 4 -> 8 -> 2 压成一个整块，前向里直接用 F.linear。
+
+    数值上没问题，但 print(block) 只有一行，children() 是空的，
+    没法按层做初始化或统计。下一版会拆成子模块组合。
+    """
+
+    def __init__(self, num_inputs: int = 4, num_hiddens: int = 8, num_outputs: int = 2):
+        super().__init__()
+        self.W1 = nn.Parameter(torch.randn(num_inputs, num_hiddens) * 0.1)
+        self.b1 = nn.Parameter(torch.zeros(num_hiddens))
+        self.W2 = nn.Parameter(torch.randn(num_hiddens, num_outputs) * 0.1)
+        self.b2 = nn.Parameter(torch.zeros(num_outputs))
+
+    def forward(self, X: torch.Tensor) -> torch.Tensor:
+        # F.linear 的第二个参数是 (out, in)，所以要转置
+        H = F.relu(F.linear(X, self.W1.T, self.b1))
+        return F.linear(H, self.W2.T, self.b2)
