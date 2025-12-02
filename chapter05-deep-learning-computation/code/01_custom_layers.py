@@ -73,3 +73,36 @@ class MLPBlock(nn.Module):
         # F.linear 的第二个参数是 (out, in)，所以要转置
         H = F.relu(F.linear(X, self.W1.T, self.b1))
         return F.linear(H, self.W2.T, self.b2)
+
+
+if __name__ == "__main__":
+    torch.manual_seed(42)
+
+    # 1) 无参层
+    layer = CenteredLayer()
+    x = torch.tensor([1.0, 2.0, 3.0, 4.0])
+    print("CenteredLayer:", [round(v, 4) for v in layer(x).tolist()])
+    print("无参层的 parameters():", len(list(layer.parameters())))
+    print("全局均值:", round(float(x.mean()), 4),
+          "按样本均值:", round(float(x.mean()), 4))
+
+    # 2) 带参层：参数名、形状、输出形状
+    linear = MyLinear(5, 3)
+    print()
+    print("MyLinear 参数:", [(n, tuple(p.shape)) for n, p in linear.named_parameters()])
+    print("输出形状:", tuple(linear(torch.rand(2, 5)).shape))
+
+    # 3) 自定义容器
+    net = MySequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 2))
+    print()
+    print(net)
+    print("输出形状:", tuple(net(torch.rand(3, 4)).shape))
+    print("参数量:", sum(p.numel() for p in net.parameters()))
+
+    # 4) 整块网络：问题在这一步暴露出来
+    block = MLPBlock()
+    print()
+    print(block)
+    print("子模块个数:", len(list(block.children())),
+          "参数量:", sum(p.numel() for p in block.parameters()))
+    print("输出形状:", tuple(block(torch.rand(3, 4)).shape))
