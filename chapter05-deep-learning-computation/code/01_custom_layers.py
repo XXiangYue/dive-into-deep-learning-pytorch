@@ -3,9 +3,13 @@
 CenteredLayer 演示「无参数但有前向」的层；
 MyLinear 演示「参数必须用 nn.Parameter 包装」；
 MySequential 演示容器怎么写（关键在 add_module）；
-MLPBlock 演示把一个网络写成一个块。
+MLPBlock 演示把一个网络拆成子模块组合。
 
 用法：python code/01_custom_layers.py
+
+2025-12-04 修订：第一版把 4 -> 8 -> 2 压在一个 forward 里用 F.linear 算，
+数值完全正确，但 print(block) 只有一行、children() 是空的、没法按层初始化。
+现在改成 hidden / act / out 三个子模块，结构、参数名、初始化粒度都回来了。
 """
 
 import torch
@@ -14,7 +18,11 @@ from torch.nn import functional as F
 
 
 class CenteredLayer(nn.Module):
-    """减去全局均值的层：没有参数，但仍然是一个块。"""
+    """减去全局均值的层：没有参数，但仍然是一个块。
+
+    注意 X.mean() 是对所有元素求均值；要按样本中心化得写
+    X.mean(dim=1, keepdim=True)，两者在有批量的数据上完全不同。
+    """
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         return X - X.mean()
@@ -56,23 +64,30 @@ class MySequential(nn.Module):
 
 
 class MLPBlock(nn.Module):
-    """第一版：把 4 -> 8 -> 2 压成一个整块，前向里直接用 F.linear。
+    """4 -> 8 -> 2，用子模块组合出来。
 
-    数值上没问题，但 print(block) 只有一行，children() 是空的，
-    没法按层做初始化或统计。下一版会拆成子模块组合。
+    和第一版的整块写法相比，参数总量一样（58），但：
+    - print(block) 能看到三层；
+    - children() 有 3 个，可以对每个 Linear 单独初始化；
+    - state_dict 的键是 hidden.weight / out.weight，不再是 W1 / W2。
     """
 
     def __init__(self, num_inputs: int = 4, num_hiddens: int = 8, num_outputs: int = 2):
         super().__init__()
-        self.W1 = nn.Parameter(torch.randn(num_inputs, num_hiddens) * 0.1)
-        self.b1 = nn.Parameter(torch.zeros(num_hiddens))
-        self.W2 = nn.Parameter(torch.randn(num_hiddens, num_outputs) * 0.1)
-        self.b2 = nn.Parameter(torch.zeros(num_outputs))
+        self.hidden = nn.Linear(num_inputs, num_hiddens)
+        self.act = nn.ReLU()
+        self.out = nn.Linear(num_hiddens, num_outputs)
+        # 子模块建好之后再统一初始化，apply 会深度优先遍历每一个
+        self.apply(self.reset_parameters)
+
+    @staticmethod
+    def reset_parameters(m: nn.Module) -> None:
+        if isinstance(m, nn.Linear):
+            nn.init.normal_(m.weight, mean=0.0, std=0.1)
+            nn.init.zeros_(m.bias)
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
-        # F.linear 的第二个参数是 (out, in)，所以要转置
-        H = F.relu(F.linear(X, self.W1.T, self.b1))
-        return F.linear(H, self.W2.T, self.b2)
+        return self.out(self.act(self.hidden(X)))
 
 
 if __name__ == "__main__":
@@ -83,8 +98,11 @@ if __name__ == "__main__":
     x = torch.tensor([1.0, 2.0, 3.0, 4.0])
     print("CenteredLayer:", [round(v, 4) for v in layer(x).tolist()])
     print("无参层的 parameters():", len(list(layer.parameters())))
-    print("全局均值:", round(float(x.mean()), 4),
-          "按样本均值:", round(float(x.mean()), 4))
+
+    # 1b) 全局均值 vs 按样本均值：批量数据上差别很明显
+    batch = torch.tensor([[1.0, 2.0], [3.0, 6.0]])
+    print("全局中心化:\n", layer(batch))
+    print("按样本中心化:\n", batch - batch.mean(dim=1, keepdim=True))
 
     # 2) 带参层：参数名、形状、输出形状
     linear = MyLinear(5, 3)
@@ -99,10 +117,12 @@ if __name__ == "__main__":
     print("输出形状:", tuple(net(torch.rand(3, 4)).shape))
     print("参数量:", sum(p.numel() for p in net.parameters()))
 
-    # 4) 整块网络：问题在这一步暴露出来
+    # 4) 组合式整块网络：结构可见了
     block = MLPBlock()
     print()
     print(block)
-    print("子模块个数:", len(list(block.children())),
-          "参数量:", sum(p.numel() for p in block.parameters()))
+    print("子模块:", [n for n, _ in block.named_children()])
+    print("参数量:", sum(p.numel() for p in block.parameters()))
+    print("hidden.weight std:", round(float(block.hidden.weight.detach().std()), 4))
+    print("state_dict 的键:", list(block.state_dict().keys()))
     print("输出形状:", tuple(block(torch.rand(3, 4)).shape))
