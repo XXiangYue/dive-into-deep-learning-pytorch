@@ -2,10 +2,14 @@
 
 三个问题：
 1. parameters() / named_parameters() 遍历的是什么；
-2. 什么写法会让参数「消失」（这一版我就写错了）；
+2. 什么写法会让参数「消失」（第一版我就写错了）；
 3. 初始化函数怎么只作用在特定层上。
 
 用法：python code/02_param_management.py
+
+2025-12-04 修订：第一版把额外参数放进普通 list（self.shared = [nn.Parameter(...)]），
+Module.__setattr__ 不会注册它，于是 named_parameters() 里没有它、优化器拿不到它，
+一个 step 之后数值一点没变（见 run-log）。改用 nn.ParameterList 之后正常。
 """
 
 import torch
@@ -22,9 +26,12 @@ class NestMLP(nn.Module):
             nn.ReLU(),
             nn.Linear(num_hiddens, num_outputs),
         )
-        # 第一版：把额外参数放进普通 list。PyTorch 不会注册它，
-        # 所以 parameters() 里没有它，optimizer 也就拿不到它。
-        self.shared = [nn.Parameter(torch.randn(num_outputs, num_outputs) * 0.1)]
+        # 关键：ParameterList 会被注册，普通 list 不会。
+        # 单元素的情况其实也可以直接写 self.shared = nn.Parameter(...)，
+        # 用 ParameterList 是为了演示「多个参数放容器」的写法。
+        self.shared = nn.ParameterList(
+            [nn.Parameter(torch.randn(num_outputs, num_outputs) * 0.1)]
+        )
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
         return self.net(X) @ self.shared[0]
@@ -60,7 +67,7 @@ if __name__ == "__main__":
     net = NestMLP()
     print("=== NestMLP 的参数 ===")
     show_params(net)
-    # 手算：4*8+8 + 8*2+2 + 2*2 = 40 + 18 + 4 = 62，看看差在哪
+    # 手算：4*8+8 + 8*2+2 + 2*2 = 40 + 18 + 4 = 62
     expected = 4 * 8 + 8 + 8 * 2 + 2 + 2 * 2
     actual = sum(p.numel() for p in net.parameters())
     print(f"  手算应有 {expected}，实际 {actual}，差 {expected - actual}\n")
@@ -82,12 +89,14 @@ if __name__ == "__main__":
     opt.step()
     after = net.shared[0].detach()
     print("shared 有没有变化:", not torch.equal(before, after),
-          "（变化量", round(float((after - before).abs().max()), 6), "）\n")
+          "（最大变化量", round(float((after - before).abs().max()), 6), "）\n")
 
     # 参数共享：同一个模块用两次，参数只存一份
     shared = nn.Linear(8, 8)
     shared_net = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), shared,
                                nn.ReLU(), shared, nn.ReLU(), nn.Linear(8, 2))
     n_params = sum(p.numel() for p in shared_net.parameters())
+    n_all = sum(p.numel() for p in shared_net.parameters(remove_duplicate=False))
     print("共享网络的参数量:", n_params, "（期望 40 + 72 + 18 = 130）")
+    print("不去重时的参数量:", n_all, "（多算了 8×8 那一层）")
     print("第 2 层和第 4 层是同一个对象:", shared_net[2] is shared_net[4])
