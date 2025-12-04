@@ -52,3 +52,42 @@ def show_params(net: nn.Module) -> None:
               f"requires_grad={p.requires_grad} numel={p.numel()}")
         total += p.numel()
     print(f"  参数张量个数: {len(list(net.parameters()))}, 元素总数: {total}")
+
+
+if __name__ == "__main__":
+    torch.manual_seed(42)
+
+    net = NestMLP()
+    print("=== NestMLP 的参数 ===")
+    show_params(net)
+    # 手算：4*8+8 + 8*2+2 + 2*2 = 40 + 18 + 4 = 62，看看差在哪
+    expected = 4 * 8 + 8 + 8 * 2 + 2 + 2 * 2
+    actual = sum(p.numel() for p in net.parameters())
+    print(f"  手算应有 {expected}，实际 {actual}，差 {expected - actual}\n")
+
+    # 初始化：默认初始化的标准差 vs init_normal 之后
+    w_before = net.net[0].weight.detach().clone()
+    print("初始 std:", round(float(w_before.std()), 4))
+    net.apply(init_normal)
+    print("init_normal 之后 std:", round(float(net.net[0].weight.detach().std()), 4),
+          "（期望 0.01）\n")
+
+    # 关键验证：shared 到底有没有被优化器更新
+    x = torch.randn(8, 4)
+    target = torch.randn(8, 2)
+    before = net.shared[0].detach().clone()
+    loss = ((net(x) - target) ** 2).mean()
+    loss.backward()
+    opt = torch.optim.SGD(net.parameters(), lr=0.1)
+    opt.step()
+    after = net.shared[0].detach()
+    print("shared 有没有变化:", not torch.equal(before, after),
+          "（变化量", round(float((after - before).abs().max()), 6), "）\n")
+
+    # 参数共享：同一个模块用两次，参数只存一份
+    shared = nn.Linear(8, 8)
+    shared_net = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), shared,
+                               nn.ReLU(), shared, nn.ReLU(), nn.Linear(8, 2))
+    n_params = sum(p.numel() for p in shared_net.parameters())
+    print("共享网络的参数量:", n_params, "（期望 40 + 72 + 18 = 130）")
+    print("第 2 层和第 4 层是同一个对象:", shared_net[2] is shared_net[4])
