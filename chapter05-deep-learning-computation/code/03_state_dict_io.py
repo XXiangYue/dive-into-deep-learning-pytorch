@@ -40,3 +40,36 @@ def load_state(net: nn.Module, buf: io.BytesIO) -> nn.Module:
     state = torch.load(buf, map_location="cpu", weights_only=True)
     net.load_state_dict(state)
     return net
+
+
+if __name__ == "__main__":
+    torch.manual_seed(42)
+    X = torch.randn(3, 4)
+
+    net_a = make_net(seed=0)
+    net_b = make_net(seed=1)          # 不同初始化，输出应该不同
+    out_a = net_a(X).detach()
+    out_b = net_b(X).detach()
+    print("两个不同初始化的网络输出是否相同:", torch.allclose(out_a, out_b))
+    print("A 的第一个输出:", [round(v, 4) for v in out_a[0].tolist()])
+
+    # 存档 → 换个结构相同、数值不同的网络 → 载入 → 输出应该和 A 一样
+    buf = save_state(net_a)
+    print()
+    print("state_dict 的键:", list(net_a.state_dict().keys()))
+    print("存档大小:", len(buf.getvalue()), "字节")
+    net_c = make_net(seed=2)
+    print("载入前 C 和 A 的输出是否相同:", torch.allclose(net_c(X), out_a))
+    net_c = load_state(net_c, buf)
+    out_c = net_c(X).detach()
+    print("载入后 C 和 A 的输出是否相同:", torch.allclose(out_c, out_a))
+    print("最大逐元素误差:", round(float((out_c - out_a).abs().max()), 8))
+
+    # 严格模式会挡住结构不匹配：故意少一层
+    bad = nn.Sequential(nn.Linear(4, 8), nn.ReLU())
+    try:
+        bad.load_state_dict(net_a.state_dict())
+    except RuntimeError as e:
+        msg = str(e).splitlines()[0]
+        print()
+        print("结构不匹配时报错:", msg)
