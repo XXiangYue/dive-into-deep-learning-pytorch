@@ -78,3 +78,35 @@ def corr2d_im2col(X, K):
     cols = im2col(X, kh, kw)
     out = K.reshape(1, -1) @ cols
     return out.reshape(X.shape[1] - kh + 1, X.shape[2] - kw + 1)
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+
+    # 1) 手写版 vs nn.Conv2d：同一个核，误差应该在 float32 舍入级别
+    X = torch.rand((4, 5))
+    K = torch.rand((3, 3))
+    print("corr2d shape:", tuple(corr2d(X, K).shape))
+    print("与 nn.Conv2d 最大误差:", compare_with_nn(X, K))
+
+    # 2) 边缘检测：只有黑白交界处非零
+    Xe, Ye = edge_kernel_demo()
+    print("边缘检测输出:\n", Ye)
+
+    # 3) im2col vs 循环版：多通道就是逐通道结果相加
+    X3 = torch.rand((2, 6, 6))
+    K3 = torch.rand((2, 3, 3))
+    loop = corr2d(X3[0], K3[0]) + corr2d(X3[1], K3[1])
+    fast = corr2d_im2col(X3, K3)
+    print("im2col 最大误差:", (loop - fast).abs().max().item())
+
+    # 4) 粗糙计时，20 次取平均（只看数量级，不做严肃 benchmark）
+    t0 = time.perf_counter()
+    for _ in range(20):
+        corr2d(X3[0], K3[0])
+    t_loop = (time.perf_counter() - t0) / 20
+    t0 = time.perf_counter()
+    for _ in range(20):
+        corr2d_im2col(X3, K3)
+    t_fast = (time.perf_counter() - t0) / 20
+    print(f"循环 {t_loop * 1e6:.0f} us / im2col {t_fast * 1e6:.0f} us")
