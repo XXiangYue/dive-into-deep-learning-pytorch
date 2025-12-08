@@ -21,3 +21,35 @@ def corr2d(X, K):
         for j in range(Y.shape[1]):
             Y[i, j] = (X[i:i + h, j:j + w] * K).sum()
     return Y
+
+
+class Conv2d(nn.Module):
+    """把 corr2d 包成层，权重用 nn.Parameter 交给优化器管理。"""
+
+    def __init__(self, kernel_size):
+        super().__init__()
+        self.weight = nn.Parameter(torch.rand(kernel_size))
+        self.bias = nn.Parameter(torch.zeros(1))
+
+    def forward(self, x):
+        return corr2d(x, self.weight) + self.bias
+
+
+def edge_kernel_demo():
+    """书上的边缘检测例子：全 1 图中间挖一块黑，用 [[1,-1]] 找竖直边缘。"""
+    X = torch.ones((6, 8))
+    X[:, 2:6] = 0
+    K = torch.tensor([[1.0, -1.0]])
+    return X, corr2d(X, K)
+
+
+def compare_with_nn(X, K):
+    """同一个核分别喂给手写实现和 nn.Conv2d，返回最大绝对误差。
+
+    注意两边都要把形状摆成 (N, C, H, W)，nn.Conv2d 只认四维输入。
+    """
+    conv = nn.Conv2d(1, 1, kernel_size=K.shape, bias=False)
+    with torch.no_grad():
+        conv.weight[:] = K.reshape(1, 1, *K.shape)
+    y_ref = conv(X.reshape(1, 1, *X.shape)).reshape(corr2d(X, K).shape)
+    return (corr2d(X, K) - y_ref).abs().max().item()
