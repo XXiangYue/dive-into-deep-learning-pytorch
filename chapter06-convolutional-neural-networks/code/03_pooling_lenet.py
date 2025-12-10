@@ -38,3 +38,35 @@ def make_loaders(batch_size=64, seed=0):
         ds, [len(ds) - 128, 128], generator=torch.Generator().manual_seed(seed))
     return (DataLoader(train_ds, batch_size=batch_size, shuffle=True),
             DataLoader(val_ds, batch_size=batch_size))
+
+
+class LeNet(nn.Module):
+    """LeNet-5 的 PyTorch 版：conv-pool-conv-pool-fc-fc-fc。
+
+    输入 1x28x28 时尺寸走 28 -> 14 -> 10 -> 5，所以全连接层输入是 16*5*5=400。
+    激活用 Sigmoid 以贴近原论文，第 7 章会换成 ReLU 做对比。
+    """
+
+    def __init__(self, num_classes=10):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Conv2d(1, 6, kernel_size=5, padding=2), nn.Sigmoid(),
+            nn.AvgPool2d(kernel_size=2, stride=2),
+            nn.Conv2d(6, 16, kernel_size=5), nn.Sigmoid(),
+            nn.AvgPool2d(kernel_size=2, stride=2),
+            nn.Flatten(),
+            nn.Linear(16 * 5 * 5, 120), nn.Sigmoid(),
+            nn.Linear(120, 84), nn.Sigmoid(),
+            nn.Linear(84, num_classes),
+        )
+
+    def forward(self, x):
+        return self.net(x)
+
+
+def count_params(net):
+    """分开统计卷积层和全连接层的参数量，方便看"参数都在哪"。"""
+    conv = sum(p.numel() for m in net.modules()
+               if isinstance(m, nn.Conv2d) for p in m.parameters())
+    total = sum(p.numel() for p in net.parameters())
+    return conv, total - conv
