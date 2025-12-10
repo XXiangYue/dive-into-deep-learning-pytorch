@@ -70,3 +70,57 @@ def count_params(net):
                if isinstance(m, nn.Conv2d) for p in m.parameters())
     total = sum(p.numel() for p in net.parameters())
     return conv, total - conv
+
+
+def evaluate(net, data_iter):
+    """算准确率；eval() 只是为了关掉可能的 dropout/bn 行为。"""
+    net.eval()
+    correct = seen = 0
+    with torch.no_grad():
+        for X, y in data_iter:
+            correct += (net(X).argmax(dim=1) == y).sum().item()
+            seen += y.numel()
+    return correct / seen
+
+
+def train(net, train_iter, val_iter, num_epochs=3, lr=0.9):
+    """最朴素的训练循环，返回每个 epoch 的 (loss, train_acc, val_acc)。"""
+    loss_fn = nn.CrossEntropyLoss()
+    trainer = torch.optim.SGD(net.parameters(), lr=lr, momentum=0.9)
+    history = []
+    for epoch in range(num_epochs):
+        net.train()
+        total_loss = correct = seen = 0
+        for X, y in train_iter:
+            trainer.zero_grad()
+            y_hat = net(X)
+            loss = loss_fn(y_hat, y)
+            loss.backward()
+            trainer.step()
+            total_loss += loss.item() * y.numel()
+            correct += (y_hat.argmax(dim=1) == y).sum().item()
+            seen += y.numel()
+        train_loss, train_acc = total_loss / seen, correct / seen
+        val_acc = evaluate(net, val_iter)
+        history.append((train_loss, train_acc, val_acc))
+        print(f"epoch {epoch + 1}: loss {train_loss:.3f}, "
+              f"train acc {train_acc:.3f}, val acc {val_acc:.3f}")
+    return history
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+    train_iter, val_iter = make_loaders()
+    net = LeNet(num_classes=10)
+    conv_p, fc_p = count_params(net)
+    print(f"参数量: 卷积 {conv_p} + 全连接 {fc_p} = {conv_p + fc_p}")
+
+    x, _ = next(iter(train_iter))
+    print("输入:", tuple(x.shape), "输出:", tuple(net(x).shape))
+
+    # 手写汇聚层和 nn 版对照形状：28 -> 14
+    small = torch.rand((28, 28))
+    print("max pool 2x2:", tuple(pool2d(small, (2, 2), "max").shape),
+          "avg pool 2x2:", tuple(pool2d(small, (2, 2), "avg").shape))
+
+    train(net, train_iter, val_iter, num_epochs=3, lr=0.9)
