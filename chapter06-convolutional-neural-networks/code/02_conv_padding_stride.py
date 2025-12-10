@@ -59,3 +59,32 @@ def conv2d_kaiming(c_in, c_out, k, stride=1, padding=0):
     nn.init.kaiming_normal_(conv.weight, mode="fan_out", nonlinearity="relu")
     nn.init.zeros_(conv.bias)
     return conv
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+
+    # 1) 填充 + 步幅：公式、手写、nn.Conv2d 三方对齐
+    configs = [(5, 3, 0, 1), (5, 3, 1, 1), (5, 3, 1, 2), (8, 5, 2, 3)]
+    for n, k, p, s in configs:
+        X = torch.rand((n, n))
+        K = torch.rand((k, k))
+        mine = conv2d_pad_stride(X, K, padding=p, stride=s)
+        conv = nn.Conv2d(1, 1, kernel_size=k, padding=p, stride=s, bias=False)
+        with torch.no_grad():
+            conv.weight[:] = K.reshape(1, 1, k, k)
+        ref = conv(X.reshape(1, 1, n, n)).shape[-2:]
+        print(f"n={n} k={k} p={p} s={s} | 公式={out_size(n, k, p, s)} "
+              f"手写={tuple(mine.shape)} nn={tuple(ref)}")
+
+    # 2) 多通道：输出通道数 = 核的第一维，参数量 = C_out*C_in*kh*kw + C_out
+    X = torch.rand((3, 6, 6))
+    K = torch.rand((2, 3, 3, 3))
+    Y = conv2d_multi_in_out(X, K)
+    print("多通道输出:", tuple(Y.shape), "核参数量:", K.numel())
+
+    # 3) 1x1 卷积：只动通道，不动空间尺寸
+    Xc = torch.rand((1, 3, 8, 8))
+    c11 = nn.Conv2d(3, 5, kernel_size=1)
+    print("1x1 卷积:", tuple(Xc.shape), "->", tuple(c11(Xc).shape),
+          "参数量:", sum(p.numel() for p in c11.parameters()))
