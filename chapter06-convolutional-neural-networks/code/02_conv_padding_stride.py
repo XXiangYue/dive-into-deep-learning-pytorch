@@ -36,3 +36,26 @@ def conv2d_pad_stride(X, K, padding=0, stride=1):
             Y[i, j] = (X[i * stride:i * stride + kh,
                         j * stride:j * stride + kw] * K).sum()
     return Y
+
+
+def conv2d_multi_in(X, K):
+    """多输入、单输出：逐通道互相关后求和。X:(C,H,W)，K:(C,kh,kw)。"""
+    return sum(corr2d(x, k) for x, k in zip(X, K))
+
+
+def conv2d_multi_in_out(X, K):
+    """多输入多输出：K:(C_out, C_in, kh, kw)，每个输出通道一套核。"""
+    return torch.stack([conv2d_multi_in(X, k) for k in K], dim=0)
+
+
+def out_size(n, k, padding=0, stride=1):
+    """标准输出尺寸公式：floor((n + 2p - k)/s) + 1。"""
+    return (n + 2 * padding - k) // stride + 1
+
+
+def conv2d_kaiming(c_in, c_out, k, stride=1, padding=0):
+    """一个带 Kaiming 初始化的卷积层，用来和手写实现对比数值。"""
+    conv = nn.Conv2d(c_in, c_out, kernel_size=k, stride=stride, padding=padding)
+    nn.init.kaiming_normal_(conv.weight, mode="fan_out", nonlinearity="relu")
+    nn.init.zeros_(conv.bias)
+    return conv
