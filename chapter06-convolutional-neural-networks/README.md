@@ -41,3 +41,28 @@
 
 Python 3.10 + torch 2.x，纯 CPU。本章所有实验都用合成小张量，
 不需要下载 Fashion-MNIST，脚本单次运行都在几秒内。
+
+## 完成进度
+
+- [x] 6.1 ~ 6.3 笔记 + 手写 `corr2d`
+- [x] `nn.Conv2d` 数值对照（误差 1.19e-07）、`im2col` 版本（快 6.5 倍）
+- [x] 6.3 填充/步幅：公式、手写、`nn.Conv2d` 三方对齐，踩了 padding 重复计入的坑
+- [x] 6.4 多通道与 $1\times1$ 卷积，参数量手算对上了
+- [x] 6.5 汇聚层手写，反传规则推完
+- [x] 6.6 LeNet 在合成数据上 3 个 epoch，val acc 0.906
+- [x] 习题 6.2 / 6.3 / 6.5 / 6.6 共 6 题，其中 6.6.2 没做严格控制变量
+- [ ] 6.6 的 LeNet 还没在真的 Fashion-MNIST 上跑（要下载，先跳过）
+
+## 本章产出
+
+| 文件 | 有效行数 | 说明 |
+|---|---|---|
+| `code/01_corr_from_scratch.py` | 81 | 互相关、`im2col`、计时 |
+| `code/02_conv_padding_stride.py` | 75 | 填充/步幅/多通道/尺寸公式 |
+| `code/03_pooling_lenet.py` | 101 | 汇聚层 + LeNet + 训练循环 |
+
+## 下一步
+
+第 7 章要回答的是「LeNet 之后网络怎么变深的」：AlexNet 靠 ReLU + Dropout 撑住深度，
+VGG 靠重复的小核块，ResNet 靠残差让梯度有捷径，BN 让深层网络训得动。
+我准备先把 ResNet 的残差块和 BN 手写一遍再去看书上代码。
