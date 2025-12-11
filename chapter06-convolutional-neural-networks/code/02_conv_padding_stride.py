@@ -2,6 +2,10 @@
 
 原则：手写算子一律和 nn.Conv2d 对一遍 shape 和数值。
 卷积的尺寸公式很容易记错，光读代码看不出来。
+
+返工记录：第一版在 F.pad 之后又用 (n + 2p - k)/s + 1 算输出尺寸，
+把 padding 算了两遍，n=5/p=1/k=3 时算出 7，循环到 i=6 时窗口只剩 2 行直接报错。
+修法：进函数先把原始 H/W 存下来，公式里只用原始尺寸。
 """
 
 import torch
@@ -25,11 +29,12 @@ def conv2d_pad_stride(X, K, padding=0, stride=1):
     填充是四周各补 padding 圈 0；步幅是窗口每次移动 stride 格。
     """
     kh, kw = K.shape
+    H, W = X.shape          # 先存原始尺寸，公式里只能用这个 n
     if padding > 0:
         X = F.pad(X, (padding,) * 4)
-    # 输出尺寸 = (n + 2p - k) / s + 1，向下取整
-    out_h = (X.shape[0] + 2 * padding - kh + stride) // stride
-    out_w = (X.shape[1] + 2 * padding - kw + stride) // stride
+    # 输出尺寸 = floor((n + 2p - k) / s) + 1
+    out_h = (H + 2 * padding - kh) // stride + 1
+    out_w = (W + 2 * padding - kw) // stride + 1
     Y = torch.zeros((out_h, out_w))
     for i in range(out_h):
         for j in range(out_w):
@@ -74,17 +79,24 @@ if __name__ == "__main__":
         with torch.no_grad():
             conv.weight[:] = K.reshape(1, 1, k, k)
         ref = conv(X.reshape(1, 1, n, n)).shape[-2:]
+        ok = tuple(mine.shape) == tuple(ref)
         print(f"n={n} k={k} p={p} s={s} | 公式={out_size(n, k, p, s)} "
-              f"手写={tuple(mine.shape)} nn={tuple(ref)}")
+              f"手写={tuple(mine.shape)} nn={tuple(ref)} {'OK' if ok else 'MISMATCH'}")
 
     # 2) 多通道：输出通道数 = 核的第一维，参数量 = C_out*C_in*kh*kw + C_out
     X = torch.rand((3, 6, 6))
     K = torch.rand((2, 3, 3, 3))
     Y = conv2d_multi_in_out(X, K)
-    print("多通道输出:", tuple(Y.shape), "核参数量:", K.numel())
+    print("多通道输出:", tuple(Y.shape), "核参数量:", K.numel(),
+          "含偏置:", K.numel() + 2)
 
     # 3) 1x1 卷积：只动通道，不动空间尺寸
     Xc = torch.rand((1, 3, 8, 8))
     c11 = nn.Conv2d(3, 5, kernel_size=1)
     print("1x1 卷积:", tuple(Xc.shape), "->", tuple(c11(Xc).shape),
           "参数量:", sum(p.numel() for p in c11.parameters()))
+
+    # 4) 尺寸不变配置：k=3,p=1,s=1 必须满足 o == n
+    for n in (7, 16, 28):
+        assert out_size(n, 3, 1, 1) == n, n
+    print("k=3,p=1,s=1 保持尺寸: 全部通过")
