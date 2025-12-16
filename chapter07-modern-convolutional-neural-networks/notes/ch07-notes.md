@@ -203,3 +203,27 @@ DenseNet 的拼接是「存档」，每层都能直接读到原始特征。
 从 VGG 到 DenseNet，所有改进都在做同一件事：**让梯度更容易流到浅层**。
 VGG 靠短路径（每块只有 2~3 层），ResNet 靠加法捷径，DenseNet 靠拼接捷径，
 BN 靠把每层的输入尺度钉住。理解了这条主线，这些结构就不再是一堆要背的表格了。
+
+## 踩坑清单
+
+1. **$1\times1$ 投影卷积漏了 stride**：残差块下采样时 $x$ 还是 $32\times32$，
+   $F(x)$ 已经是 $16\times16$，加法报
+   `The size of tensor a (32) must match the size of tensor b (16) at non-singleton dimension 3`。
+2. **BN 的 momentum 写反**（见 7.5 坑 1），数值对照差了 $1.9\times10^{-2}$。
+3. **BN 的 running_var 忘了无偏修正**，差了 $m/(m-1)\approx1.03$ 倍。
+4. **BN 的 `moving_mean` 用普通张量存**：`.to(device)` 时不会跟着走。
+   正确做法是 `register_buffer`，否则换设备就报错。
+5. **`nn.BatchNorm2d` 在 batch=1 时训练模式输出恒为 $\beta$**（因为均值就是自己、方差为 0）。
+   我拿它做单样本推理，输出全是 0，查了半天才想起要 `eval()`。
+6. **Inception 的 4 条分支通道数相加才是输出通道**，我一开始按最大那条算，
+   后面接的层通道数全错。
+
+## 还没搞清楚
+
+- BN 在 batch 很小时（比如 2）表现很差，是因为统计量噪声大，还是因为 $\epsilon$ 相对变大？
+  教科书都说用 GroupNorm/LayerNorm 替代，但我还没在同一个任务上比过；
+- 残差块的最后一个 ReLU 在加法之后，会把 $y<0$ 的部分截断，
+  这意味着**这一层的输出永远非负**，信息有损失。pre-activation 版本就是为了这个，
+  但我没做对照实验；
+- DenseNet 的显存问题到底是「拼接的张量要存」还是「反向时 concat 的梯度要复制」？
+  我猜是两者都有，但没验证。
