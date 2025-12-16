@@ -66,3 +66,35 @@ def compare_with_nn(seed=0, num_features=8, num_dims=4):
     return ((y_mine - y_ref).abs().max().item(),
             (mine.moving_mean - ref.running_mean).abs().max().item(),
             (mine.moving_var - ref.running_var).abs().max().item())
+
+
+def make_net(use_bn, num_classes=10):
+    """8 个卷积层的普通深网；use_bn 控制每个卷积后面有没有归一化。
+
+    故意做深（8 层）并对输入噪声不做归一化，这样不加 BN 时
+    大学习率会明显震荡，BN 的作用才看得出来。
+    """
+
+    def norm(c):
+        return nn.BatchNorm2d(c) if use_bn else nn.Identity()
+
+    return nn.Sequential(
+        nn.Conv2d(1, 16, 3, padding=1), norm(16), nn.ReLU(inplace=True),
+        nn.Conv2d(16, 16, 3, padding=1), norm(16), nn.ReLU(inplace=True),
+        nn.MaxPool2d(2),
+        nn.Conv2d(16, 32, 3, padding=1), norm(32), nn.ReLU(inplace=True),
+        nn.Conv2d(32, 32, 3, padding=1), norm(32), nn.ReLU(inplace=True),
+        nn.MaxPool2d(2),
+        nn.Conv2d(32, 64, 3, padding=1), norm(64), nn.ReLU(inplace=True),
+        nn.Conv2d(64, 64, 3, padding=1), norm(64), nn.ReLU(inplace=True),
+        nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Linear(64, num_classes),
+    )
+
+
+def make_data(num=384, size=28, num_classes=10, noise=1.0, seed=0):
+    """10 个类的高斯模板 + 噪声，用来比较 BN 前后收敛速度。"""
+    g = torch.Generator().manual_seed(seed)
+    templates = torch.randn(num_classes, 1, size, size, generator=g)
+    labels = torch.randint(0, num_classes, (num,), generator=g)
+    images = templates[labels] + noise * torch.randn(num, 1, size, size, generator=g)
+    return TensorDataset(images, labels)
