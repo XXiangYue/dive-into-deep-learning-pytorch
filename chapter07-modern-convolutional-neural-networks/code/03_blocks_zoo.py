@@ -91,3 +91,40 @@ def transition_block(in_channels, out_channels):
         nn.Conv2d(in_channels, out_channels, kernel_size=1),
         nn.AvgPool2d(kernel_size=2, stride=2),
     )
+
+
+def count_params(module):
+    """只统计 Parameter（含 BN 的 gamma/beta），不含 buffer。"""
+    return sum(p.numel() for p in module.parameters())
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+
+    X = torch.randn((1, 1, 64, 64))
+    blk = vgg_block(2, 1, 8)
+    print(f"VGG 块(2 convs, 1->8): {tuple(X.shape)} -> {tuple(blk(X).shape)}  "
+          f"参数 {count_params(blk)}")
+
+    Xn = torch.randn((1, 3, 32, 32))
+    nb = nin_block(3, 8, kernel_size=5)
+    print(f"NiN 块(3->8, k=5):     {tuple(Xn.shape)} -> {tuple(nb(Xn).shape)}  "
+          f"参数 {count_params(nb)}")
+
+    inc = Inception(16, 24, (16, 24), (4, 8), 8)
+    Xi = torch.randn((1, 16, 16, 16))
+    print(f"Inception(16->64):     {tuple(Xi.shape)} -> {tuple(inc(Xi).shape)}  "
+          f"参数 {count_params(inc)}")
+
+    db = DenseBlock(4, 3, 8)
+    Xd = torch.randn((1, 3, 8, 8))
+    print(f"稠密块(4 层, k=8):     {tuple(Xd.shape)} -> {tuple(db(Xd).shape)}  "
+          f"参数 {count_params(db)}")
+
+    tb = transition_block(35, 16)
+    print(f"过渡层(35->16):        {tuple(Xd.shape)} -> {tuple(tb(db(Xd)).shape)}  "
+          f"参数 {count_params(tb)}")
+
+    # 参数效率对比：同样感受野 5，两个 3x3 vs 一个 5x5
+    print("感受野 5 的两种实现: 两个 3x3 =", 2 * 3 * 3,
+          "参数/通道对; 一个 5x5 =", 5 * 5)
