@@ -105,3 +105,39 @@ $1\times1$ 卷积把通道压到 16~32，否则 $5\times5$ 分支的参数量会
 
 这就是「用 $1\times1$ 卷积做瓶颈（bottleneck）」的第一次大规模使用，
 ResNet 的 bottleneck 块（$1\times1\to3\times3\to1\times1$）也是同一个思路。
+
+## 7.5 批量归一化
+
+对一个小批量的同一通道（$N,H,W$ 三个维度过）求统计量：
+
+$$\mu_\mathcal{B} = \frac{1}{m}\sum_{i=1}^{m} x_i,\qquad
+\sigma_\mathcal{B}^2 = \frac{1}{m}\sum_{i=1}^{m}(x_i-\mu_\mathcal{B})^2$$
+
+$$\mathrm{BN}(x) = \gamma\cdot\frac{x-\mu_\mathcal{B}}{\sqrt{\sigma_\mathcal{B}^2+\epsilon}} + \beta$$
+
+$\gamma,\beta$ 是可学习参数（形状等于通道数），它们的意义是：
+**如果归一化有害，网络可以自己把分布还原回去**。这点很重要 ——
+BN 不是硬性约束，而是提供了一个「标准化」的初始工作点。
+
+训练 vs 推理：
+
+- 训练：用当前 batch 的 $\mu_\mathcal{B},\sigma_\mathcal{B}^2$，同时更新滑动统计量；
+- 推理：用滑动统计量。**不能**用当前 batch 的，因为推理时 batch 可能只有 1 张图。
+
+**坑 1：`momentum` 的语义和「滑动平均」的直觉相反。**
+我按 $\text{new}\leftarrow m\cdot\text{old}+(1-m)\cdot\text{batch}$ 写（$m=0.1$ 时更新很慢），
+而 PyTorch 是 $\text{new}\leftarrow(1-m)\cdot\text{old}+m\cdot\text{batch}$。
+$m=0.1$ 时前者几乎不更新，后者每步走 10%。数值对照时 `running_mean` 差了 $1.9\times10^{-2}$。
+
+**坑 2：`running_var` 用的是无偏估计。** BN 归一化时用有偏方差 $\frac{1}{m}\sum(x-\mu)^2$，
+但存进 `running_var` 时乘上 $\frac{m}{m-1}$。所以我的实现和 nn 差了 $m/(m-1)$ 倍
+（$m=32$ 时约 $3\%$），只看 `running_var` 会以为写错了。
+
+**坑 3：`torch.is_grad_enabled()` 判断训练/推理很脆。**
+书上的实现用它，但「推理但开着 grad」的场合（比如可视化梯度）就会走错分支。
+我改成用 `self.training`，和 `nn.Module` 的语义一致。
+
+**它到底为什么有效？** 书上提「内部协变量偏移」，但后来的工作（如 Santurkar 等）认为
+主因是**平滑了损失曲面**，让梯度更可预测，从而允许更大的学习率。
+我自己的实验（`code/02`）支持后者：加 BN 之后 lr 从 0.1 提到 0.8 都不炸，
+而不加 BN 时 lr=0.8 会震荡。
