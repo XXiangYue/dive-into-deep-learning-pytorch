@@ -75,3 +75,39 @@ def make_net(num_blocks=18, use_residual=True, channels=16, batchnorm=True,
         in_c = out_c
     head = [nn.AdaptiveAvgPool2d(1), nn.Flatten(), nn.Linear(in_c, num_classes)]
     return nn.Sequential(*trunk, *head)
+
+
+def probe(net, X, y, tag):
+    """一次前向 + 一次反向，报告 loss、第一层梯度范数、主干输出标准差。"""
+    loss_fn = nn.CrossEntropyLoss()
+    net.zero_grad()
+    out = net(X)
+    loss = loss_fn(out, y)
+    loss.backward()
+    first = next(iter(net.parameters()))
+    with torch.no_grad():
+        feat = net[:-3](X)      # 去掉 pool/flatten/fc，只看卷积主干的输出尺度
+    print(f"{tag:<26} loss {loss.item():.3f}  "
+          f"grad_norm {first.grad.norm().item():.2e}  feat_std {feat.std().item():.3f}")
+    return loss.item(), first.grad.norm().item(), feat.std().item()
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+    X = torch.randn((8, 1, 32, 32))
+    y = torch.randint(0, 10, (8,))
+
+    configs = [
+        ("plain 18 blocks", dict(use_residual=False, batchnorm=False)),
+        ("residual 18 blocks", dict(use_residual=True, batchnorm=False)),
+        ("plain 18 blocks + BN", dict(use_residual=False, batchnorm=True)),
+        ("residual 18 blocks + BN", dict(use_residual=True, batchnorm=True)),
+    ]
+    for tag, kwargs in configs:
+        net = make_net(num_blocks=18, **kwargs)
+        probe(net, X, y, tag)
+
+    # 单独验证一下投影分支：stride=2 时输入输出分辨率必须一致才能相加
+    blk = Residual(8, 16, use_1x1conv=True, strides=2)
+    demo = torch.randn((1, 8, 32, 32))
+    print("Residual(8->16, s=2):", tuple(demo.shape), "->", tuple(blk(demo).shape))
