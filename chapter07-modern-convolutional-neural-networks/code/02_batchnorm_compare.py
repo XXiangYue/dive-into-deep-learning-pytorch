@@ -98,3 +98,51 @@ def make_data(num=384, size=28, num_classes=10, noise=1.0, seed=0):
     labels = torch.randint(0, num_classes, (num,), generator=g)
     images = templates[labels] + noise * torch.randn(num, 1, size, size, generator=g)
     return TensorDataset(images, labels)
+
+
+def train_quick(net, epochs=4, lr=0.8, batch_size=64, seed=0):
+    """固定种子的短训练，打印每个 epoch 的 loss/acc。"""
+    torch.manual_seed(seed)
+    loader = DataLoader(make_data(seed=seed), batch_size=batch_size, shuffle=True)
+    opt = torch.optim.SGD(net.parameters(), lr=lr, momentum=0.9)
+    loss_fn = nn.CrossEntropyLoss()
+    for epoch in range(epochs):
+        net.train()
+        total = correct = seen = 0
+        for X, y in loader:
+            opt.zero_grad()
+            out = net(X)
+            loss = loss_fn(out, y)
+            loss.backward()
+            opt.step()
+            total += loss.item() * y.numel()
+            correct += (out.argmax(dim=1) == y).sum().item()
+            seen += y.numel()
+        print(f"  epoch {epoch + 1}: loss {total / seen:.3f}, acc {correct / seen:.3f}")
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+
+    # 1) 手写 BN 与 nn.BatchNorm2d 对数值（卷积输入）
+    d_out, d_mean, d_var = compare_with_nn(num_dims=4)
+    print(f"4D 输入: 输出差 {d_out:.2e}  running_mean 差 {d_mean:.2e}  "
+          f"running_var 差 {d_var:.2e}")
+
+    # 2) 全连接输入也要能跑
+    d_out2, d_mean2, d_var2 = compare_with_nn(num_dims=2)
+    print(f"2D 输入: 输出差 {d_out2:.2e}  running_mean 差 {d_mean2:.2e}  "
+          f"running_var 差 {d_var2:.2e}")
+
+    # 3) 训练/推理模式的差别：batch=1 时训练模式归一化后恒为 0
+    X1 = torch.randn((1, 4, 3, 3))
+    bn = BatchNorm(4, 4)
+    bn.train()
+    print("训练模式 batch=1 输出绝对值最大:", bn(X1).abs().max().item())
+    bn.eval()
+    print("推理模式 batch=1 输出绝对值最大:", bn(X1).abs().max().item())
+
+    # 4) BN 前后对比：同一个网络、同一个 lr
+    for use_bn in (False, True):
+        print("有 BN" if use_bn else "无 BN")
+        train_quick(make_net(use_bn), epochs=4, lr=0.8)
