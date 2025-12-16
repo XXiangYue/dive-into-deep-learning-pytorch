@@ -27,3 +27,42 @@ def batch_norm(X, gamma, beta, moving_mean, moving_var, eps=1e-5,
         moving_mean = momentum * moving_mean + (1.0 - momentum) * mean
         moving_var = momentum * moving_var + (1.0 - momentum) * var
     return gamma * X_hat + beta, moving_mean, moving_var
+
+
+class BatchNorm(nn.Module):
+    """把 batch_norm 包成层；滑动统计量用 register_buffer 存，才会跟着 .to(device) 走。"""
+
+    def __init__(self, num_features, num_dims):
+        super().__init__()
+        shape = (1, num_features) if num_dims == 2 else (1, num_features, 1, 1)
+        self.gamma = nn.Parameter(torch.ones(shape))
+        self.beta = nn.Parameter(torch.zeros(shape))
+        self.register_buffer("moving_mean", torch.zeros(shape))
+        self.register_buffer("moving_var", torch.ones(shape))
+
+    def forward(self, X):
+        Y, self.moving_mean, self.moving_var = batch_norm(
+            X, self.gamma, self.beta, self.moving_mean, self.moving_var,
+            training=self.training)
+        return Y
+
+
+def compare_with_nn(seed=0, num_features=8, num_dims=4):
+    """同输入、同 gamma/beta，返回手写版与 nn 版的输出/滑动统计量最大差别。"""
+    g = torch.Generator().manual_seed(seed)
+    shape = (2, num_features, 4, 4) if num_dims == 4 else (8, num_features)
+    X = torch.randn(shape, generator=g)
+
+    mine = BatchNorm(num_features, num_dims)
+    ref = nn.BatchNorm2d(num_features) if num_dims == 4 else nn.BatchNorm1d(num_features)
+    with torch.no_grad():
+        mine.gamma.fill_(1.5)
+        mine.beta.fill_(0.3)
+        ref.weight.fill_(1.5)
+        ref.bias.fill_(0.3)
+
+    y_mine = mine(X)
+    y_ref = ref(X)
+    return ((y_mine - y_ref).abs().max().item(),
+            (mine.moving_mean - ref.running_mean).abs().max().item(),
+            (mine.moving_var - ref.running_var).abs().max().item())
