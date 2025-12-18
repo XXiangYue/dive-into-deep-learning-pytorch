@@ -3,6 +3,10 @@
 不做完整训练（CPU 上太慢），只做一次前向 + 一次反向：
 看第 1 层权重的梯度范数，以及主干输出的标准差。
 梯度消失的典型症状就是这两者一起塌掉。
+
+返工记录：投影分支一开始漏了 stride，下采样时 shortcut 还是 32x32，
+主分支已经是 16x16，加法报 "size of tensor a (32) must match ... (16)"。
+1x1 卷积只负责改通道，分辨率的对齐必须靠 stride，两个参数要一起传。
 """
 
 import torch
@@ -23,8 +27,9 @@ class Residual(nn.Module):
                                padding=1, stride=strides)
         self.conv2 = nn.Conv2d(out_channels, out_channels, kernel_size=3, padding=1)
         if use_1x1conv:
-            # 投影分支：1x1 只改通道数，分辨率的对齐交给 stride
-            self.conv3 = nn.Conv2d(in_channels, out_channels, kernel_size=1)
+            # 投影分支：1x1 改通道、stride 改分辨率，两者必须和主分支一致
+            self.conv3 = nn.Conv2d(in_channels, out_channels, kernel_size=1,
+                                   stride=strides)
         else:
             self.conv3 = None
         if batchnorm:
@@ -39,6 +44,7 @@ class Residual(nn.Module):
         Y = self.bn2(self.conv2(Y))
         if self.conv3 is not None:
             X = self.conv3(X)
+        assert Y.shape == X.shape, f"残差相加形状不符: {Y.shape} vs {X.shape}"
         return torch.relu(Y + X)
 
 
@@ -107,7 +113,7 @@ if __name__ == "__main__":
         net = make_net(num_blocks=18, **kwargs)
         probe(net, X, y, tag)
 
-    # 单独验证一下投影分支：stride=2 时输入输出分辨率必须一致才能相加
+    # 单独验证投影分支：stride=2 时输入输出分辨率必须一致才能相加
     blk = Residual(8, 16, use_1x1conv=True, strides=2)
     demo = torch.randn((1, 8, 32, 32))
     print("Residual(8->16, s=2):", tuple(demo.shape), "->", tuple(blk(demo).shape))
