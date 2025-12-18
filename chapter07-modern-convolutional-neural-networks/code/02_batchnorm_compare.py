@@ -3,6 +3,10 @@
 两个重点：
 1. momentum 的语义是 new = (1-m)*old + m*batch（和"滑动平均"的直觉相反）；
 2. 训练用 batch 统计量，推理必须用滑动统计量 —— 否则 batch=1 时输出恒为 beta。
+
+返工记录：滑动统计量有两处和 nn 不一致，
+一是 momentum 方向写反（running_mean 差 1.9e-02），
+二是 running_var 忘了乘 m/(m-1) 的无偏修正（差约 3%）。
 """
 
 import torch
@@ -20,12 +24,15 @@ def batch_norm(X, gamma, beta, moving_mean, moving_var, eps=1e-5,
         assert X.dim() in (2, 4), "只处理全连接和卷积两种输入"
         dims = (0,) if X.dim() == 2 else (0, 2, 3)
         keepdim = X.dim() == 4
+        n_elem = X.numel() // X.shape[1]     # 每个通道参与统计的元素个数
         mean = X.mean(dim=dims, keepdim=keepdim)
-        var = ((X - mean) ** 2).mean(dim=dims, keepdim=keepdim)
+        var = ((X - mean) ** 2).mean(dim=dims, keepdim=keepdim)   # 有偏，用于归一化
         X_hat = (X - mean) / torch.sqrt(var + eps)
-        # 滑动平均：每步只往当前 batch 的统计量挪一小步
-        moving_mean = momentum * moving_mean + (1.0 - momentum) * mean
-        moving_var = momentum * moving_var + (1.0 - momentum) * var
+        # 滑动平均：new = (1 - momentum) * old + momentum * batch
+        moving_mean = (1.0 - momentum) * moving_mean + momentum * mean.detach()
+        # running_var 用无偏估计，这是 nn.BatchNorm 的约定，n_elem 小时差别很明显
+        moving_var = ((1.0 - momentum) * moving_var
+                      + momentum * var.detach() * n_elem / (n_elem - 1))
     return gamma * X_hat + beta, moving_mean, moving_var
 
 
