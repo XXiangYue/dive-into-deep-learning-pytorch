@@ -41,3 +41,36 @@
 
 重点不是背结构，而是把三个「能自己写出来」的东西写出来：
 **残差块、BN、稠密块**。其余的 AlexNet/VGG/GoogLeNet 我按块统计参数量，理解设计动机就够了。
+
+## 完成进度
+
+- [x] 7.1 AlexNet：只做结构分析和参数量分布，确认 85% 参数在分类头
+- [x] 7.2 VGG：块式设计，两个 $3\times3$ 顶一个 $5\times5$ 的推导写完（18 vs 25 参数）
+- [x] 7.3 NiN：$1\times1$ 卷积 + 全局平均池化，参数 1712
+- [x] 7.4 GoogLeNet：Inception 四分支手写，通道 16→64，参数 5172
+- [x] 7.5 BN 手写并与 `nn.BatchNorm2d` 完全对齐（$10^{-7}$ 量级）
+- [x] 7.5 BN 前后对比：同 lr=0.8，第 4 个 epoch acc 0.74 vs 0.96
+- [x] 7.6 残差块手写，18 个块时第一层梯度范数差约 700 倍（无 BN 情形）
+- [x] 7.7 DenseNet 稠密块 + 过渡层，通道 3→35→16
+- [x] 习题 7.1 / 7.2 / 7.5 / 7.6 / 7.7 共 8 题
+
+## 两次返工
+
+| 文件 | 问题 | 修法 |
+|---|---|---|
+| `code/01_residual_block.py` | 投影分支漏 `stride`，下采样时加法形状不符 | 1x1 卷积同时传 `stride=strides`，并加 `assert` |
+| `code/02_batchnorm_compare.py` | `momentum` 方向写反 + `running_var` 缺无偏修正 | 改成 $(1-m)\cdot\text{old}+m\cdot\text{new}$，var 乘 $m/(m-1)$ |
+
+## 本章产出
+
+| 文件 | 有效行数 | 说明 |
+|---|---|---|
+| `code/01_residual_block.py` | 98 | 残差块 + 深网梯度探测 |
+| `code/02_batchnorm_compare.py` | 120 | 手写 BN + 数值对齐 + 训练对比 |
+| `code/03_blocks_zoo.py` | 100 | VGG/NiN/Inception/稠密块 + 参数统计 |
+
+## 下一步
+
+第 8 章开始处理序列。我预计最难的是 BPTT 的推导 —— 反向要沿时间轴展开，
+梯度是连乘，所以和这一章的「梯度通路」问题其实是同一件事。
+先把 RNN 单元和数据流水线写出来，再谈梯度裁剪。
