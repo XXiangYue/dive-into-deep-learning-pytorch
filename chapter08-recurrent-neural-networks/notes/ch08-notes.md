@@ -167,3 +167,42 @@ batch 内各序列长度不同时必须用 mask 加权，否则短序列会被�
 
 我这一章的代码风格是：**先用最笨的办法写一遍（显式 for 循环时间步），
 再用 autograd 对账**。笨办法能跑通之后，再用 `nn.RNN` 替换就放心了。
+
+## 8.6 通过时间反向传播（BPTT）
+
+总损失是各时间步损失之和 $L=\sum_{t=1}^{T}L_t$，所以
+
+$$\frac{\partial L}{\partial \mathbf{W}_{hh}}=\sum_{t=1}^{T}\frac{\partial L_t}{\partial \mathbf{W}_{hh}}$$
+
+**注意这里是求和**：每个时间步的输出都对 $\mathbf{W}_{hh}$ 有贡献，
+手工实现时必须 `+=` 累加，不能覆盖（我就栽在这里，见 run-log）。
+
+对某一项展开，链式法则要穿过 $t$ 到 $1$ 的所有隐状态：
+
+$$\frac{\partial L_t}{\partial \mathbf{W}_{hh}}
+=\sum_{k=1}^{t}\frac{\partial L_t}{\partial \mathbf{h}_t}
+\left(\prod_{i=k+1}^{t}\frac{\partial \mathbf{h}_i}{\partial \mathbf{h}_{i-1}}\right)
+\frac{\partial \mathbf{h}_k}{\partial \mathbf{W}_{hh}}$$
+
+而
+
+$$\frac{\partial \mathbf{h}_i}{\partial \mathbf{h}_{i-1}}
+=\operatorname{diag}\left(\phi'(\cdot)\right)\mathbf{W}_{hh}^\top$$
+
+于是梯度里含有 $\left(\mathbf{W}_{hh}^\top\right)^{t-k}$ 这样的**幂次**：
+
+- 谱半径 $>1$：随 $t-k$ 指数增长 $\Rightarrow$ **梯度爆炸**（数值变 NaN）；
+- 谱半径 $<1$：指数衰减 $\Rightarrow$ **梯度消失**（长依赖学不到）；
+- 加上 $\tanh' \le 1$，实际几乎总是往消失那一侧偏。
+
+**截断 BPTT**：只在最近 `num_steps` 步内反传，把 $T$ 截断成常数。
+代价是模型学不到超过 `num_steps` 的依赖，但它至少能训。
+
+**回答笔记开头的问题 3**：RNN 的 $\mathbf{h}_t$ 是 $\mathbf{h}_{t-1}$ 的**完整替换**
+（乘 $\mathbf{W}_{hh}$，没有捷径），所以连乘的是矩阵本身；
+ResNet 是 $\mathbf{y}=\mathbf{x}+F(\mathbf{x})$，连乘的是 $(\mathbf{I}+\partial F)$，
+那个 $\mathbf{I}$ 保证了特征值不会全小于 1。这就是两者命运不同的原因。
+
+第 9 章的 LSTM 会在 cell state 上加一条**加法**通路
+$\mathbf{c}_t=\mathbf{f}_t\odot\mathbf{c}_{t-1}+\mathbf{i}_t\odot\tilde{\mathbf{c}}_t$，
+本质上就是把 ResNet 的恒等捷径搬到了时间轴上。这个类比一出来，门控就不神秘了。
