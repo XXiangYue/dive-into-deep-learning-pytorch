@@ -57,3 +57,44 @@ def bptt_manual(inputs, targets, params, h0=None):
         db_h += dtanh.sum(dim=0)
         dh_next = dtanh @ W_hh.T          # 沿时间轴往前传
     return loss, (dW_hx, dW_hh, db_h, dW_qh, db_q)
+
+
+def autograd_gradients(inputs, targets, params):
+    """同一组参数交给 autograd，返回 (loss, 梯度元组)。"""
+    ps = [p.clone().requires_grad_(True) for p in params]
+    outputs, _ = rnn_forward(inputs, *ps)
+    loss = ((outputs - targets) ** 2).mean()
+    loss.backward()
+    return loss.item(), tuple(p.grad for p in ps)
+
+
+def max_rel_error(mine, ref):
+    """逐参数比较，返回最大相对误差（用最大绝对值做归一化）。"""
+    errs = []
+    for a, b in zip(mine, ref):
+        errs.append(((a - b).abs().max() / (b.abs().max() + 1e-12)).item())
+    return max(errs)
+
+
+def clip_gradients(grads, theta):
+    """全局范数裁剪 g <- min(1, theta/||g||) * g，返回 (裁剪后, 原范数, 系数)。"""
+    total = torch.sqrt(sum((g ** 2).sum() for g in grads))
+    scale = min(1.0, theta / (total.item() + 1e-12))
+    return [g * scale for g in grads], total.item(), scale
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+    T, N, V, H, Q = 5, 2, 4, 3, 2
+    inputs = torch.eye(V)[torch.randint(0, V, (T, N))]
+    targets = torch.randn((T, N, Q))
+    params = (torch.randn((V, H)) * 0.6, torch.randn((H, H)) * 0.6,
+              torch.zeros(H), torch.randn((H, Q)) * 0.6, torch.zeros(Q))
+
+    loss_mine, grads_mine = bptt_manual(inputs, targets, params)
+    loss_ag, grads_ag = autograd_gradients(inputs, targets, params)
+    print(f"loss: 手写 {loss_mine.item():.6f} / autograd {loss_ag:.6f}")
+    print("梯度最大相对误差:", f"{max_rel_error(grads_mine, grads_ag):.2e}")
+
+    clipped, total, scale = clip_gradients(grads_mine, theta=0.5)
+    print(f"裁剪: 原范数 {total:.3f}, 缩放系数 {scale:.3f}")
