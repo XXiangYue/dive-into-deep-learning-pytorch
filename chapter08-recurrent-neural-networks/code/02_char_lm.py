@@ -32,3 +32,31 @@ class Vocab:
 
     def decode(self, ids):
         return "".join(self.itos[i] for i in ids)
+
+
+def seq_data_iter_random(corpus, batch_size, num_steps):
+    """随机采样：batch 内连续，batch 之间在时间上无关，隐状态要重置。
+
+    corpus 是编码后的整数列表；从中随机起点切出 num_steps 长的子序列。
+    """
+    corpus = corpus[torch.randint(0, num_steps, (1,)).item():]
+    num_subseqs = (len(corpus) - 1) // num_steps
+    starts = (torch.randperm(num_subseqs) * num_steps).tolist()
+    for i in range(0, num_subseqs - batch_size + 1, batch_size):
+        idx = starts[i:i + batch_size]
+        X = torch.tensor([corpus[j:j + num_steps] for j in idx])
+        Y = torch.tensor([corpus[j + 1:j + num_steps + 1] for j in idx])
+        yield X, Y
+
+
+def seq_data_iter_sequential(corpus, batch_size, num_steps):
+    """顺序分区：batch 之间在时间上连续，隐状态可以接着用。
+
+    先把语料平分成 batch_size 段，每段内再按 num_steps 切。
+    """
+    num_tokens = ((len(corpus) - 1) // batch_size) * batch_size
+    Xs = torch.tensor(corpus[0:num_tokens]).reshape(batch_size, -1)
+    Ys = torch.tensor(corpus[1:num_tokens + 1]).reshape(batch_size, -1)
+    num_batches = Xs.shape[1] // num_steps
+    for i in range(0, num_batches * num_steps, num_steps):
+        yield Xs[:, i:i + num_steps], Ys[:, i:i + num_steps]
