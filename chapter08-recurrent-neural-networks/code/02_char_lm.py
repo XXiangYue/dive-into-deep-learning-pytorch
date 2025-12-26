@@ -113,3 +113,46 @@ def predict(prefix, num_preds, net, vocab):
         out += vocab.itos[idx]
         y, state = net.step(torch.tensor([idx]), state)
     return out
+
+
+def train_epoch(net, loader, loss_fn, trainer, vocab, clip=5.0, carry_state=False):
+    """跑一个 epoch，返回按 token 平均的困惑度。
+
+    carry_state=True 时把上一个 batch 的隐状态传给下一个（顺序分区专用），
+    注意这里必须 detach，否则计算图会跨 batch 累积。
+    """
+    state, total_loss, total_tokens = None, 0.0, 0
+    for X, Y in loader:
+        trainer.zero_grad()
+        if carry_state and state is not None:
+            state = state.detach()
+        # 模型 forward 内部自己管状态，这里只演示"跨 batch 续传"的写法
+        out, state = net.forward_with_state(X.T, state if carry_state else None)
+        loss = loss_fn(out, Y.T.reshape(-1))
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(net.parameters(), clip)
+        trainer.step()
+        total_loss += loss.item() * Y.numel()
+        total_tokens += Y.numel()
+    return torch.exp(torch.tensor(total_loss / total_tokens)).item()
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+    vocab = Vocab(CORPUS)
+    data = vocab.encode(CORPUS)
+    print(f"语料 {len(CORPUS)} 字符，词表 {len(vocab)}，token 序列 {len(data)}")
+
+    net = RNNModelScratch(len(vocab), num_hiddens=64)
+    print("参数量:", sum(p.numel() for p in net.parameters()))
+    print("前缀采样（训练前，应该是乱码）:", predict("the quick", 40, net, vocab))
+
+    loss_fn = nn.CrossEntropyLoss()
+    trainer = torch.optim.SGD(net.parameters(), lr=0.6)
+    for epoch in range(1, 21):
+        # 生成器用完就没，每个 epoch 必须重建，否则第二个 epoch 一个 batch 都没有
+        loader = seq_data_iter_sequential(data, batch_size=8, num_steps=32)
+        ppl = train_epoch(net, loader, loss_fn, trainer, vocab, carry_state=True)
+        if epoch in (1, 2, 4, 8, 12, 16, 20):
+            print(f"epoch {epoch:2d}: PPL {ppl:.2f}")
+            print("  生成:", predict("the quick", 40, net, vocab))
