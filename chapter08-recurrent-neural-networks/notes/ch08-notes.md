@@ -115,3 +115,30 @@ $$\mathrm{PPL} = \exp\left(-\frac{1}{n}\sum_{t=1}^{n}\log P(x_t\mid x_{<t})\righ
 **踩坑**：我用顺序分区却忘了把上一个 batch 的隐状态传下去，等于把长序列切碎了，
 PPL 掉到 6.1 就下不去了。传状态之后同样步数能到 3.4。
 但传状态时**必须 `detach()`**，否则计算图会跨 batch 一路累积，显存线性增长。
+
+## 8.4 循环神经网络
+
+$$\mathbf{h}_t = \phi\left(\mathbf{W}_{hx}\mathbf{x}_t + \mathbf{W}_{hh}\mathbf{h}_{t-1} + \mathbf{b}_h\right)$$
+
+$$\mathbf{o}_t = \mathbf{W}_{qh}\mathbf{h}_t + \mathbf{b}_q$$
+
+$\phi$ 一般取 $\tanh$（有界，不容易炸）。若输入是 one-hot，则
+$\mathbf{W}_{hx}\mathbf{x}_t$ 等价于「按 token 下标取出 $\mathbf{W}_{hx}$ 的第 $t$ 行」，
+所以从零实现时这一步可以直接用整数索引代替矩阵乘，省掉 $V$ 倍的乘法。
+
+**参数量**（隐层 $h$，词表 $v$）：
+
+$$|\mathbf{W}_{hx}|=vh,\quad |\mathbf{W}_{hh}|=h^2,\quad |\mathbf{b}_h|=h,\quad
+|\mathbf{W}_{qh}|=hv,\quad |\mathbf{b}_q|=v$$
+
+$$vh+h^2+h+hv+v$$
+
+关键：**参数量与序列长度无关**。这就是「权重在时间上共享」，
+也是 RNN 能处理任意长序列的原因 —— 同时也是它难训的原因（同一组权重被连乘 $T$ 次）。
+
+**我的理解**：把 RNN 看成「一个在时间上复制了 $T$ 份、且所有副本参数绑定的 MLP」。
+$\mathbf{h}_t$ 是第 $t$ 层的隐藏层，$\mathbf{W}_{hh}$ 是层间连接。
+想通这一点，BPTT 就只是「对展开后的计算图做普通的反向传播」。
+
+**踩坑**：隐状态初始化为全零时，第一个时间步的 $\mathbf{h}_1$ 只由 $\mathbf{x}_1$ 决定，
+前几个 token 的预测会偏保守（输出接近常数）。书上不建议学一个初始状态，因为没必要。
