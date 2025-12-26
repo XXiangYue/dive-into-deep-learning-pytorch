@@ -60,3 +60,56 @@ def seq_data_iter_sequential(corpus, batch_size, num_steps):
     num_batches = Xs.shape[1] // num_steps
     for i in range(0, num_batches * num_steps, num_steps):
         yield Xs[:, i:i + num_steps], Ys[:, i:i + num_steps]
+
+
+class RNNModelScratch(nn.Module):
+    """字符级语言模型：one-hot -> RNN -> 全连接输出 V 维 logits。
+
+    step() 处理单个时间步（推理用），forward() 把整个序列展开（训练用）。
+    """
+
+    def __init__(self, vocab_size, num_hiddens, seed=0):
+        super().__init__()
+        g = torch.Generator().manual_seed(seed)
+        self.W_hx = nn.Parameter(torch.randn((vocab_size, num_hiddens), generator=g) * 0.01)
+        self.W_hh = nn.Parameter(torch.randn((num_hiddens, num_hiddens), generator=g) * 0.01)
+        self.b_h = nn.Parameter(torch.zeros(num_hiddens))
+        self.W_qh = nn.Parameter(torch.randn((num_hiddens, vocab_size), generator=g) * 0.01)
+        self.b_q = nn.Parameter(torch.zeros(vocab_size))
+
+    def step(self, inputs, state=None):
+        """inputs: (N,) 的下标；返回 (N, V) logits 与新的隐状态。"""
+        X = torch.nn.functional.one_hot(inputs, self.W_hx.shape[0]).float()
+        if state is None:
+            state = torch.zeros((inputs.shape[0], self.W_hh.shape[0]))
+        h = torch.tanh(X @ self.W_hx + state @ self.W_hh + self.b_h)
+        return h @ self.W_qh + self.b_q, h
+
+    def forward_with_state(self, inputs, state=None):
+        """inputs: (T, N) 下标；返回 (T*N, V) 的 logits 和最后一步隐状态。
+
+        state 传进来就续传（顺序分区跨 batch 时用），传 None 就从零开始。
+        """
+        T, N = inputs.shape
+        outputs = []
+        for t in range(T):
+            y, state = self.step(inputs[t], state)
+            outputs.append(y)
+        return torch.stack(outputs).reshape(T * N, -1), state
+
+    def forward(self, inputs):
+        """只要 logits 的简便入口。"""
+        return self.forward_with_state(inputs)[0]
+
+
+def predict(prefix, num_preds, net, vocab):
+    """喂入前缀拿到隐状态，然后逐字符贪心生成。"""
+    state, y = None, None
+    for ch in prefix:
+        y, state = net.step(torch.tensor([vocab.stoi.get(ch, 0)]), state)
+    out = prefix
+    for _ in range(num_preds):
+        idx = int(y.argmax(dim=1))
+        out += vocab.itos[idx]
+        y, state = net.step(torch.tensor([idx]), state)
+    return out
