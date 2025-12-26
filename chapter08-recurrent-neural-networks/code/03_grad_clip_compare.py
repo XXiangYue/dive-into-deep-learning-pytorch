@@ -35,3 +35,35 @@ class TinyRNN(nn.Module):
             h = torch.tanh(X[t] @ self.W_hx + h @ self.W_hh + self.b_h)
             outs.append(h @ self.W_qh + self.b_q)
         return torch.stack(outs).reshape(T * N, -1)
+
+
+def grad_norm(net, steps, batch=8, seed=1):
+    """跑 steps 个时间步后反传，返回（总梯度范数, loss）。"""
+    g = torch.Generator().manual_seed(seed)
+    idx = torch.randint(0, net.W_hx.shape[0], (steps, batch), generator=g)
+    target = torch.randint(0, net.W_qh.shape[1], (steps * batch,), generator=g)
+    net.zero_grad()
+    out = net(idx)
+    loss = torch.nn.functional.cross_entropy(out, target)
+    loss.backward()
+    total = torch.sqrt(sum((p.grad ** 2).sum()
+                           for p in net.parameters() if p.grad is not None))
+    return total.item(), loss.item()
+
+
+def clip_by_global_norm(net, theta):
+    """从零实现全局范数裁剪，原地修改 .grad，返回（裁剪前范数, 缩放系数）。"""
+    total = torch.sqrt(sum((p.grad ** 2).sum()
+                           for p in net.parameters() if p.grad is not None))
+    scale = min(1.0, theta / (total.item() + 1e-12))
+    if scale < 1.0:
+        for p in net.parameters():
+            if p.grad is not None:
+                p.grad.mul_(scale)
+    return total.item(), scale
+
+
+def current_grad_norm(net):
+    """当前 .grad 的总范数，用来验证裁剪确实生效了。"""
+    return torch.sqrt(sum((p.grad ** 2).sum()
+                          for p in net.parameters() if p.grad is not None)).item()
