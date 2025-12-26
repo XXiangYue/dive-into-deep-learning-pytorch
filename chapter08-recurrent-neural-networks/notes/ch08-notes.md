@@ -142,3 +142,28 @@ $\mathbf{h}_t$ 是第 $t$ 层的隐藏层，$\mathbf{W}_{hh}$ 是层间连接。
 
 **踩坑**：隐状态初始化为全零时，第一个时间步的 $\mathbf{h}_1$ 只由 $\mathbf{x}_1$ 决定，
 前几个 token 的预测会偏保守（输出接近常数）。书上不建议学一个初始状态，因为没必要。
+
+## 8.5 从零实现 RNN 的细节
+
+**one-hot 的等价写法**：$\mathbf{X}\in\{0,1\}^{N\times V}$ 乘 $\mathbf{W}_{hx}\in\mathbb{R}^{V\times h}$，
+结果就是 $\mathbf{W}_{hx}$ 按行取。所以训练时可以直接
+
+```python
+h = torch.tanh(W_hx[idx] + h @ W_hh + b_h)
+```
+
+省一次 $(N,V)\times(V,h)$ 的矩阵乘。字符级词表只有 29，省得不多，
+但词表 5 万时这一下就是 1800 倍的差距。
+
+**困惑度的实现**：用 `CrossEntropyLoss(reduction="none")` 拿到每个 token 的
+$-\log P$，取平均再 `exp`。注意**要按 token 数平均，不是按 batch 平均** ——
+batch 内各序列长度不同时必须用 mask 加权，否则短序列会被高估。
+
+**梯度裁剪的位置**：`loss.backward()` 之后、`optimizer.step()` 之前。顺序错了等于没裁。
+
+**状态重置**：每个 epoch（随机采样）或每个 batch（不用续传时）都要把隐状态置零。
+我在 `train_epoch` 里把 `state` 初始化为 `None`，由模型内部处理，
+比在外面手动 `torch.zeros` 更不容易漏。
+
+我这一章的代码风格是：**先用最笨的办法写一遍（显式 for 循环时间步），
+再用 autograd 对账**。笨办法能跑通之后，再用 `nn.RNN` 替换就放心了。
