@@ -67,3 +67,27 @@ def current_grad_norm(net):
     """当前 .grad 的总范数，用来验证裁剪确实生效了。"""
     return torch.sqrt(sum((p.grad ** 2).sum()
                           for p in net.parameters() if p.grad is not None)).item()
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+
+    print("scale  steps   梯度范数        loss")
+    for scale in (0.5, 1.0, 1.5):
+        for steps in (5, 20, 60):
+            net = TinyRNN(scale=scale)
+            norm, loss = grad_norm(net, steps)
+            print(f"{scale:5.1f}  {steps:5d}   {norm:10.3e}   {loss:.4f}")
+
+    # 同一个爆炸的网络，比较裁剪前后实际用于更新的梯度范数
+    net = TinyRNN(scale=1.5)
+    grad_norm(net, steps=60)
+    before, scale = clip_by_global_norm(net, theta=1.0)
+    after = current_grad_norm(net)
+    print(f"\n裁剪: {before:.3e} -> {after:.3e}，缩放系数 {scale:.3e}")
+
+    # 梯度已经很小的时候，裁剪不应该动手
+    net = TinyRNN(scale=0.5)
+    grad_norm(net, steps=60)
+    before, scale = clip_by_global_norm(net, theta=1.0)
+    print(f"梯度很小时: {before:.3e} -> 系数 {scale:.3f}（应当为 1.0，说明没裁）")
