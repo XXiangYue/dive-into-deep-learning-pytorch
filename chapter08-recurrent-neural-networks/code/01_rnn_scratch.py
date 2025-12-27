@@ -3,6 +3,9 @@
 思路：把时间步展开成显式循环，自己写一遍反向传播，
 数值上和 autograd 差 1e-8 才算推对了。
 最后用同一套代码演示梯度裁剪。
+
+返工记录：W_hh 的梯度第一版写成了 `=`，只留下最后一个时间步的贡献，
+与 autograd 的相对误差 0.61。参数在时间上共享，梯度必须是所有时间步的和，改成 `+=`。
 """
 
 import torch
@@ -53,7 +56,7 @@ def bptt_manual(inputs, targets, params, h0=None):
     for t in reversed(range(T)):
         dtanh = (dh[t] + dh_next) * (1 - states[t + 1] ** 2)   # tanh 的导数
         dW_hx += inputs[t].T @ dtanh
-        dW_hh = states[t].T @ dtanh       # W_hh 的梯度
+        dW_hh += states[t].T @ dtanh      # 时间是共享的，每个时间步都要累加
         db_h += dtanh.sum(dim=0)
         dh_next = dtanh @ W_hh.T          # 沿时间轴往前传
     return loss, (dW_hx, dW_hh, db_h, dW_qh, db_q)
