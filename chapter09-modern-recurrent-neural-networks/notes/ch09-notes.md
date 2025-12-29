@@ -90,3 +90,38 @@ $\mathbf{H}_t$ 才是输出 —— 两者分离，这也是 LSTM 和 GRU 的一�
 | LSTM | 4 | $4h(i+h)+4h$ |
 
 $i=h=64$ 时：RNN 8256、GRU 24768、LSTM 33024。
+
+## 9.3 深层 RNN
+
+第 $l$ 层的输入是第 $l-1$ 层的**整个输出序列**（不是最后一步）：
+
+$$\mathbf{H}_t^{(l)}=f\left(\mathbf{H}_t^{(l-1)},\ \mathbf{H}_{t-1}^{(l)}\right)$$
+
+和 CNN 堆层的作用类似：浅层学局部模式，深层学组合模式。
+但 RNN 堆层的代价比 CNN 大 —— 每加一层，梯度回传的路径就多乘一个雅可比。
+
+PyTorch 里就是 `nn.RNN(..., num_layers=2)`，注意它的输出：
+
+- `output`：$(T,N,2h)$（双向时）或 $(T,N,h)$，是**最后一层**每个时间步的输出；
+- `h_n`：$(L\cdot 2,N,h)$（双向）或 $(L,N,h)$，是**每一层**最后一步的隐状态。
+
+**踩坑**：双向时 `h_n` 的形状是 $(L\cdot2,N,h)$，前向和反向的隐状态**按层交错**排列：
+第 0 层前向在 `h_n[0]`、第 0 层反向在 `h_n[1]`、第 1 层前向在 `h_n[2]`……
+我一开始以为前 $L$ 个是前向、后 $L$ 个是反向，取错了层。
+
+## 9.4 双向 RNN
+
+$$\overrightarrow{\mathbf{H}}_t=f\left(\mathbf{X}_t,\overrightarrow{\mathbf{H}}_{t-1}\right),\qquad
+\overleftarrow{\mathbf{H}}_t=f\left(\mathbf{X}_t,\overleftarrow{\mathbf{H}}_{t+1}\right)$$
+
+$$\mathbf{H}_t=\left[\overrightarrow{\mathbf{H}}_t;\ \overleftarrow{\mathbf{H}}_t\right]\in\mathbb{R}^{2h}$$
+
+**什么时候能用**：整条序列都在手上时（序列标注、句子的编码器）。
+**什么时候不能用**：自回归生成 —— 生成第 $t$ 个 token 时，右边还不存在。
+
+所以 seq2seq 里编码器可以双向，**解码器绝不能双向**。这个区分我记了很久才分清，
+因为书上「双向 RNN」和「编码器-解码器」是两节，看起来没关系。
+
+我在 `code/02` 里造了一个**对称任务**来验证双向的必要性：
+标签是「左右邻居是否相等」，单向模型理论上看不到右边，准确率上不去。
+结果确实如此（0.78 vs 0.93），这比只看形状更有说服力。
