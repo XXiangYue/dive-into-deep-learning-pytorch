@@ -54,3 +54,39 @@ $$\frac{\partial \mathbf{H}_t}{\partial \mathbf{H}_{t-1}} = \operatorname{diag}(
 我就是这么错的（见 run-log），只有把权重搬进 `nn.GRU` 对数才抓得出来。
 
 参数量：$3h(i+h)+3h$，比 LSTM 的 $4h(i+h)+4h$ 少 25%。
+
+## 9.2 LSTM：三个门 + 候选记忆
+
+$$\mathbf{I}_t=\sigma(\mathbf{X}_t\mathbf{W}_{xi}+\mathbf{H}_{t-1}\mathbf{W}_{hi}+\mathbf{b}_i)$$
+$$\mathbf{F}_t=\sigma(\mathbf{X}_t\mathbf{W}_{xf}+\mathbf{H}_{t-1}\mathbf{W}_{hf}+\mathbf{b}_f)$$
+$$\mathbf{O}_t=\sigma(\mathbf{X}_t\mathbf{W}_{xo}+\mathbf{H}_{t-1}\mathbf{W}_{ho}+\mathbf{b}_o)$$
+$$\tilde{\mathbf{C}}_t=\tanh(\mathbf{X}_t\mathbf{W}_{xc}+\mathbf{H}_{t-1}\mathbf{W}_{hc}+\mathbf{b}_c)$$
+
+$$\mathbf{C}_t=\mathbf{F}_t\odot\mathbf{C}_{t-1}+\mathbf{I}_t\odot\tilde{\mathbf{C}}_t,\qquad
+\mathbf{H}_t=\mathbf{O}_t\odot\tanh(\mathbf{C}_t)$$
+
+和 GRU 最大的结构差别是：LSTM 多了一条**只做加法**的 cell state 通路。
+$\mathbf{C}_t$ 不经过任何非线性，也不被 $\tanh$ 压缩，它就是一路加过来的。
+
+$$\frac{\partial \mathbf{C}_t}{\partial \mathbf{C}_{t-1}}=\operatorname{diag}(\mathbf{F}_t)$$
+
+只要遗忘门接近 1，这条通路的雅可比就接近单位矩阵 —— **梯度不衰减**。
+这和 ResNet 的 $y=x+F(x)$ 是同一个思想，只不过这里的「深度」是时间步数。
+
+**我的理解**：遗忘门 $\mathbf{F}$ 的默认行为是「保留」（sigmoid 输出接近 1 时什么也不做），
+而普通 RNN 的默认行为是「重写」（$\mathbf{h}_t$ 完全覆盖 $\mathbf{h}_{t-1}$）。
+**把一个「默认保留」的结构训成「选择性遗忘」，比把一个「默认重写」的结构训成「选择性保留」容易得多**
+—— 这是我觉得 LSTM 好用的根本原因，比「三个门」这个说法更本质。
+
+$\mathbf{O}_t$ 则决定了「这一时刻要暴露多少记忆给外面」。注意 $\mathbf{C}_t$ 是内部状态，
+$\mathbf{H}_t$ 才是输出 —— 两者分离，这也是 LSTM 和 GRU 的一个区别（GRU 只有一个状态）。
+
+参数量对比（输入 $i$、隐层 $h$）：
+
+| 单元 | 组数 | 参数量 |
+|---|---|---|
+| 普通 RNN | 1 | $h(i+h)+h$ |
+| GRU | 3 | $3h(i+h)+3h$ |
+| LSTM | 4 | $4h(i+h)+4h$ |
+
+$i=h=64$ 时：RNN 8256、GRU 24768、LSTM 33024。
