@@ -182,3 +182,24 @@ $$\mathcal{L}=\frac{\sum_{t}\mathbb{1}[y_t\ne\text{pad}]\cdot(-\log p_\theta(y_t
 **BLEU**：$\mathrm{BLEU}=\exp\left(\min(0,1-\frac{\text{len}_{ref}}{\text{len}_{pred}})\right)\prod_{n=1}^{k}p_n^{1/2^n}$，
 前一项是长度惩罚（防止输出过短），后一项是 $n$-gram 精确率的加权几何平均。
 我这次用的是「整条序列全对」的严格准确率，因为反转任务的输出是唯一的，BLEU 没意义。
+
+## 本章踩坑清单
+
+1. **GRU 更新门的两个系数对调**：写成 $\mathbf{Z}\odot\tilde{\mathbf{H}}+(1-\mathbf{Z})\odot\mathbf{H}_{t-1}$，
+   形状完全正常，但和 `nn.GRU` 的输出差 $1.7\times10^{-1}$（见 run-log 实验 1）。
+2. **`nn.GRU` 的门顺序是 $(r,z,n)$，`nn.LSTM` 是 $(i,f,g,o)$**，搬权重时顺序错了就对不上。
+   而且 `nn.GRU` 有两个 bias（`bias_ih` / `bias_hh`），我只用了一个，要把另一个置零。
+3. **双向 `h_n` 的层交错排列**，取错了层会拿到「反向的第 0 层」而不自知。
+4. **seq2seq 解码器输入没有错开一位**，训出了恒等复制，训练 loss 0.04、推理准确率 0.00。
+5. **`nn.GRU` 的输入维度是 $(T,N,E)$**，和 `Embedding` 输出 $(N,T,E)$ 不同，忘了 `permute` 会静默学慢。
+6. **准确率没屏蔽 pad**，整条序列全对的严格准确率永远是 0。
+
+## 还没搞清楚
+
+- GRU 比 LSTM 少一个门，参数少 25%，为什么在很多任务上效果差不多？
+  我的猜测是「更新门 + 重置门」已经覆盖了 LSTM 三个门的主要功能
+  （遗忘门≈$1-\mathbf{Z}$，输入门≈$\mathbf{Z}$），但输出门确实没有对应物；
+- **layer norm 放在 RNN 里**（而不是 batch norm）是怎么回事？
+  书上没讲，我只知道变长序列没法做 batch 统计。第 10 章的 Transformer 会用到；
+- 曝光偏差有没有便宜的缓解办法？我知道 scheduled sampling，
+  但那需要改训练循环，这一章没时间做了。
