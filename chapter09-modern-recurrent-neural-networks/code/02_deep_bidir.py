@@ -40,3 +40,47 @@ class DeepRNN(nn.Module):
         for i in range(self.num_layers):
             h = run_cell(self.cells[i], h)     # (N,T,H)
         return self.fc(h)
+
+
+class BiRNN(nn.Module):
+    """多层双向 RNN：每层两个方向各跑一遍，输出沿特征维拼接（$2h$ 维）。
+
+    注意反向那一路是把序列倒过来喂，跑完再倒回来对齐时间步。
+    """
+
+    def __init__(self, vocab_size, embed=8, num_hiddens=32, num_layers=2,
+                 num_classes=2):
+        super().__init__()
+        self.embed = nn.Embedding(vocab_size, embed)
+        self.fwd = nn.ModuleList([
+            nn.RNNCell(embed if i == 0 else 2 * num_hiddens, num_hiddens)
+            for i in range(num_layers)
+        ])
+        self.bwd = nn.ModuleList([
+            nn.RNNCell(embed if i == 0 else 2 * num_hiddens, num_hiddens)
+            for i in range(num_layers)
+        ])
+        self.num_layers = num_layers
+        self.fc = nn.Linear(2 * num_hiddens, num_classes)
+
+    def forward(self, X):
+        h = self.embed(X)
+        for i in range(self.num_layers):
+            forward = run_cell(self.fwd[i], h)
+            # 反向分支：先翻转时间轴，跑完再翻回来，否则时间步对不齐
+            backward = torch.flip(run_cell(self.bwd[i], torch.flip(h, dims=[1])),
+                                  dims=[1])
+            h = torch.cat([forward, backward], dim=-1)
+        return self.fc(h)
+
+
+def make_task(num=512, T=20, V=4, seed=0):
+    """序列标注：位置 t 的标签 = (x_{t-1} == x_{t+1})，两端固定为 0。
+
+    这是刻意的对称任务，单向模型看不到右边，过不了 0.8。
+    """
+    g = torch.Generator().manual_seed(seed)
+    X = torch.randint(0, V, (num, T), generator=g)
+    Y = torch.zeros((num, T), dtype=torch.long)
+    Y[:, 1:T - 1] = (X[:, :-2] == X[:, 2:]).long()
+    return X, Y
