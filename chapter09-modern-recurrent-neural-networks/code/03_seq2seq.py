@@ -27,3 +27,59 @@ class Encoder(nn.Module):
         # nn.GRU 默认吃 (T,N,E)，这里必须转置，不然会静默地按错误维度跑
         _, state = self.rnn(X.permute(1, 0, 2))
         return state
+
+
+class Decoder(nn.Module):
+    """从 context 出发逐步解码；每一步都把 context 拼进输入。"""
+
+    def __init__(self, vocab_size, embed_size, num_hiddens):
+        super().__init__()
+        self.embed = nn.Embedding(vocab_size, embed_size)
+        self.rnn = nn.GRU(embed_size + num_hiddens, num_hiddens)
+        self.fc = nn.Linear(num_hiddens, vocab_size)
+
+    def forward(self, X, state):
+        """X:(N,T) 解码器输入；返回 (N,T,V) logits 与最后状态。"""
+        h = self.embed(X)
+        outs = []
+        for t in range(h.shape[1]):
+            ctx = state[-1].unsqueeze(1)                    # (N,1,H)
+            inp = torch.cat([h[:, t:t + 1], ctx], dim=-1)   # (N,1,E+H)
+            out, state = self.rnn(inp, state)
+            outs.append(self.fc(out.squeeze(1)))
+        return torch.stack(outs, dim=1), state
+
+
+class Seq2Seq(nn.Module):
+    def __init__(self, vocab_size, embed_size=16, num_hiddens=32):
+        super().__init__()
+        self.encoder = Encoder(vocab_size, embed_size, num_hiddens)
+        self.decoder = Decoder(vocab_size, embed_size, num_hiddens)
+
+    def forward(self, enc_X, dec_X):
+        return self.decoder(dec_X, self.encoder(enc_X))[0]
+
+
+def make_data(num=256, T=5, seed=0):
+    """反转任务：输入随机符号串，输出它的倒序。"""
+    g = torch.Generator().manual_seed(seed)
+    X = torch.randint(2, 2 + NUM_SYMBOLS, (num, T), generator=g)
+    return X, torch.flip(X, dims=[1])
+
+
+def masked_loss(out, Y):
+    """只在非 pad 位置上算交叉熵（本任务没有 pad，但一份代码要能应付有 pad 的情况）。"""
+    loss = nn.functional.cross_entropy(
+        out.reshape(-1, out.shape[-1]), Y.reshape(-1), reduction="none")
+    mask = (Y.reshape(-1) != PAD).float()
+    return (loss * mask).sum() / mask.sum()
+
+
+def exact_match(out, Y):
+    """整条序列全对才算对，同样屏蔽 pad。"""
+    pred = out.argmax(dim=-1)
+    ok = 0
+    for p, y in zip(pred, Y):
+        keep = y != PAD
+        ok += int(torch.equal(p[keep], y[keep]))
+    return ok / Y.shape[0]
