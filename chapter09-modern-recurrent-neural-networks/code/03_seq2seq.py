@@ -83,3 +83,46 @@ def exact_match(out, Y):
         keep = y != PAD
         ok += int(torch.equal(p[keep], y[keep]))
     return ok / Y.shape[0]
+
+
+def greedy_decode(net, enc_X, max_len=5):
+    """从 <bos> 开始逐步喂自己的预测，直到凑满 max_len。"""
+    state = net.encoder(enc_X)
+    nxt = torch.full((enc_X.shape[0], 1), BOS, dtype=torch.long)
+    outs = []
+    for _ in range(max_len):
+        out, state = net.decoder(nxt[:, -1:], state)
+        nxt = out[:, -1].argmax(dim=-1, keepdim=True)
+        outs.append(nxt)
+    return torch.cat(outs, dim=1)
+
+
+def train(net, X, Y, epochs=8, lr=0.02, batch_size=32):
+    opt = torch.optim.Adam(net.parameters(), lr=lr)
+    for epoch in range(1, epochs + 1):
+        net.train()
+        perm = torch.randperm(X.shape[0])
+        total = seen = 0
+        for i in range(0, X.shape[0], batch_size):
+            idx = perm[i:i + batch_size]
+            opt.zero_grad()
+            # 直接把目标当解码器输入（没有错开一位）
+            out = net(X[idx], Y[idx])
+            loss = masked_loss(out, Y[idx])
+            loss.backward()
+            opt.step()
+            total += loss.item() * idx.numel()
+            seen += idx.numel()
+        if epoch % 2 == 0:
+            acc = exact_match(greedy_decode(net, X[:128]), Y[:128])
+            print(f"epoch {epoch}: loss {total / seen:.3f}, 推理全对率 {acc:.3f}")
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+    X, Y = make_data()
+    net = Seq2Seq(VOCAB_SIZE)
+    print("参数量:", sum(p.numel() for p in net.parameters()))
+    print("输入示例:", X[0].tolist(), "目标:", Y[0].tolist())
+    train(net, X, Y)
+    print("推理示例:", greedy_decode(net, X[:3]).tolist())
