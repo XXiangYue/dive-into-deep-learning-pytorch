@@ -84,3 +84,50 @@ def make_task(num=512, T=20, V=4, seed=0):
     Y = torch.zeros((num, T), dtype=torch.long)
     Y[:, 1:T - 1] = (X[:, :-2] == X[:, 2:]).long()
     return X, Y
+
+
+def accuracy(net, X, Y):
+    """逐位准确率（标签是 0/1，不用管 pad）。"""
+    net.eval()
+    with torch.no_grad():
+        pred = net(X).argmax(dim=-1)
+    return (pred == Y).float().mean().item()
+
+
+def train_model(net, X, Y, epochs=6, lr=0.3, batch_size=64):
+    """小批量训练，返回每个 epoch 的 (loss, acc)。"""
+    opt = torch.optim.Adam(net.parameters(), lr=lr)
+    loss_fn = nn.CrossEntropyLoss()
+    history = []
+    for epoch in range(epochs):
+        net.train()
+        perm = torch.randperm(X.shape[0])
+        total = seen = 0
+        for i in range(0, X.shape[0], batch_size):
+            idx = perm[i:i + batch_size]
+            opt.zero_grad()
+            out = net(X[idx])
+            loss = loss_fn(out.reshape(-1, out.shape[-1]), Y[idx].reshape(-1))
+            loss.backward()
+            opt.step()
+            total += loss.item() * idx.numel()
+            seen += idx.numel()
+        history.append((total / seen, accuracy(net, X, Y)))
+    return history
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+    X, Y = make_task()
+    print("数据:", tuple(X.shape), tuple(Y.shape),
+          "正例比例:", f"{Y.float().mean().item():.3f}")
+
+    for name, net in (("单向 2 层", DeepRNN(4)), ("双向 2 层", BiRNN(4))):
+        hist = train_model(net, X, Y)
+        print(f"{name}: 最终 loss {hist[-1][0]:.3f}, acc {hist[-1][1]:.3f}")
+
+    # 和 nn.RNN 的官方双向实现对照输出形状
+    rnn = nn.RNN(input_size=4, hidden_size=32, num_layers=2,
+                 batch_first=True, bidirectional=True)
+    out, h_n = rnn(torch.eye(4)[X[:16]])
+    print("nn.RNN 双向: out", tuple(out.shape), "h_n", tuple(h_n.shape))
