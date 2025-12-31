@@ -73,3 +73,66 @@ def init_lstm(vocab_size, num_hiddens, seed=0):
     for _ in range(4):
         out += [_rand((v, h), g), _rand((h, h), g), torch.zeros(h)]
     return tuple(out)
+
+
+def load_into_nn_gru(gru, params):
+    """按 nn.GRU 的门顺序 (r, z, n) 搬权重。
+
+    nn.GRU 有 bias_ih 和 bias_hh 两个偏置，我只用一个，另一个必须置零。
+    """
+    W_xz, W_hz, b_z, W_xr, W_hr, b_r, W_xn, W_hn, b_n = params
+    with torch.no_grad():
+        gru.weight_ih_l0.copy_(torch.cat([W_xr.T, W_xz.T, W_xn.T], dim=0))
+        gru.weight_hh_l0.copy_(torch.cat([W_hr.T, W_hz.T, W_hn.T], dim=0))
+        gru.bias_ih_l0.copy_(torch.cat([b_r, b_z, b_n]))
+        gru.bias_hh_l0.zero_()
+    return gru
+
+
+def load_into_nn_lstm(lstm, params):
+    """按 nn.LSTM 的门顺序 (i, f, g, o) 搬权重。"""
+    (W_xi, W_hi, b_i, W_xf, W_hf, b_f,
+     W_xg, W_hg, b_g, W_xo, W_ho, b_o) = params
+    with torch.no_grad():
+        lstm.weight_ih_l0.copy_(torch.cat([W_xi.T, W_xf.T, W_xg.T, W_xo.T], dim=0))
+        lstm.weight_hh_l0.copy_(torch.cat([W_hi.T, W_hf.T, W_hg.T, W_ho.T], dim=0))
+        lstm.bias_ih_l0.copy_(torch.cat([b_i, b_f, b_g, b_o]))
+        lstm.bias_hh_l0.zero_()
+    return lstm
+
+
+def long_range_grad_norm(kind, T=60, H=16, V=8, N=8, seed=0):
+    """长序列上只看最后一个时间步的损失，测输入层权重的梯度范数。
+
+    这里直接用 nn.RNN / nn.LSTM 做对照 —— 我要看的是「门控」这件事本身的差别，
+    不是再手写一遍反向。
+    """
+    torch.manual_seed(seed)
+    net = nn.RNN(V, H) if kind == "rnn" else nn.LSTM(V, H)
+    X = torch.eye(V)[torch.randint(0, V, (T, N))]
+    out, _ = net(X)
+    out[-1].sum().backward()
+    return net.weight_ih_l0.grad.norm().item()
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+    V, H, N, T = 8, 6, 3, 7
+    X = torch.eye(V)[torch.randint(0, V, (T, N))]
+    H0 = torch.zeros((N, H))
+
+    gru_params = init_gru(V, H)
+    out_mine = gru_forward(X, H0, gru_params)
+    out_nn, _ = load_into_nn_gru(nn.GRU(V, H), gru_params)(X)
+    print("GRU 输出形状:", tuple(out_mine.shape), "与 nn.GRU 最大误差:",
+          f"{(out_mine - out_nn).abs().max().item():.2e}")
+
+    lstm_params = init_lstm(V, H)
+    out_l, _ = lstm_forward(X, (H0, torch.zeros((N, H))), lstm_params)
+    out_l_nn, _ = load_into_nn_lstm(nn.LSTM(V, H), lstm_params)(X)
+    print("LSTM 输出形状:", tuple(out_l.shape), "与 nn.LSTM 最大误差:",
+          f"{(out_l - out_l_nn).abs().max().item():.2e}")
+
+    print("\n长序列 T=60 的第一层梯度范数:")
+    for kind in ("rnn", "lstm"):
+        print(f"  {kind:>4}: {long_range_grad_norm(kind):.3e}")
