@@ -3,6 +3,10 @@
 任务：输入 5 个符号，输出它的倒序。这个任务是 seq2seq 的经典试金石 ——
 输出和输入长度相同、但顺序相反，模型必须真的「记住整条输入」而不是逐位抄。
 语料自己造，不需要下载平行语料。
+
+返工记录：第一版把目标序列直接当解码器输入（没有错开一位），
+模型学成了恒等复制：训练 loss 掉到 0.028，推理全对率始终 0.000。
+teacher forcing 的关键就是「输入要比标签早一位，并用 <bos> 开头」。
 """
 
 import torch
@@ -67,6 +71,11 @@ def make_data(num=256, T=5, seed=0):
     return X, torch.flip(X, dims=[1])
 
 
+def shift_right(Y, bos=BOS):
+    """把目标序列右移一位并在开头补 <bos>，这是 teacher forcing 的核心。"""
+    return torch.cat([torch.full_like(Y[:, :1], bos), Y[:, :-1]], dim=1)
+
+
 def masked_loss(out, Y):
     """只在非 pad 位置上算交叉熵（本任务没有 pad，但一份代码要能应付有 pad 的情况）。"""
     loss = nn.functional.cross_entropy(
@@ -106,8 +115,8 @@ def train(net, X, Y, epochs=8, lr=0.02, batch_size=32):
         for i in range(0, X.shape[0], batch_size):
             idx = perm[i:i + batch_size]
             opt.zero_grad()
-            # 直接把目标当解码器输入（没有错开一位）
-            out = net(X[idx], Y[idx])
+            # 解码器输入 = [<bos>, y_1, ..., y_{T-1}]，标签 = [y_1, ..., y_T]
+            out = net(X[idx], shift_right(Y[idx]))
             loss = masked_loss(out, Y[idx])
             loss.backward()
             opt.step()
@@ -124,5 +133,6 @@ if __name__ == "__main__":
     net = Seq2Seq(VOCAB_SIZE)
     print("参数量:", sum(p.numel() for p in net.parameters()))
     print("输入示例:", X[0].tolist(), "目标:", Y[0].tolist())
+    print("解码器输入示例:", shift_right(Y[0:1])[0].tolist())
     train(net, X, Y)
     print("推理示例:", greedy_decode(net, X[:3]).tolist())
