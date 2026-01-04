@@ -2,6 +2,9 @@
 
 为什么要对数：门控公式里只要有一个系数乘反，形状检查完全发现不了，
 但输出会立刻差 0.1 量级。这是检验「我理解的公式 == PyTorch 的实现」的唯一硬标准。
+
+返工记录：第一版把更新门写成 H = Z*N + (1-Z)*H_prev，和 nn.GRU 差 1.7e-01。
+正确的是 H = Z*H_prev + (1-Z)*N，即「更新门乘在旧状态上」。
 """
 
 import torch
@@ -16,8 +19,8 @@ def gru_cell(X, H, W_xz, W_hz, b_z, W_xr, W_hr, b_r, W_xn, W_hn, b_n):
     Z = torch.sigmoid(X @ W_xz + H @ W_hz + b_z)
     R = torch.sigmoid(X @ W_xr + H @ W_hr + b_r)
     N = torch.tanh(X @ W_xn + (R * H) @ W_hn + b_n)
-    # 更新门乘在候选状态上：Z 越大越"用新信息覆盖"
-    H_new = Z * N + (1 - Z) * H
+    # 更新门乘在旧状态上：Z 越大越"保留"，等于一步恒等映射
+    H_new = Z * H + (1 - Z) * N
     return H_new
 
 
