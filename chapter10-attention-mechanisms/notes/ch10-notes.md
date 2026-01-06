@@ -56,3 +56,40 @@ $w$ 可以变成可学习参数（我实现成了 `AttentionPooling` 里的 `sel
 
 **回答笔记问题 1**：注意力和普通加权平均的区别在于 —— 权重是**由 query 动态算出来的**，
 而且这个算权重的函数是**可学习的**。普通平均的权重是固定的 $1/n$。
+
+## 10.2 注意力分数
+
+两个主流的打分函数：
+
+**加性注意力**（Bahdanau 用的）：
+
+$$a(\mathbf{q},\mathbf{k})=\mathbf{w}_v^\top\tanh(\mathbf{W}_q\mathbf{q}+\mathbf{W}_k\mathbf{k})$$
+
+$\mathbf{q}$ 和 $\mathbf{k}$ 可以先投影到不同维度，再相加过 $\tanh$。
+参数量 $\approx d_qd + d_kd + d$。
+
+**缩放点积注意力**（Transformer 用的）：
+
+$$a(\mathbf{q},\mathbf{k})=\frac{\mathbf{q}^\top\mathbf{k}}{\sqrt{d}}$$
+
+没有额外参数，可以写成矩阵乘，GPU 上快得多。这是它取代加性注意力的唯一原因 ——
+效果上两者差别不大。
+
+**为什么必须除以 $\sqrt{d}$？** 假设 $\mathbf{q},\mathbf{k}$ 的各分量独立、均值 0、方差 1，则
+
+$$\mathbb{E}[\mathbf{q}^\top\mathbf{k}]=0,\qquad
+\operatorname{Var}(\mathbf{q}^\top\mathbf{k})=\sum_{i=1}^{d}\operatorname{Var}(q_ik_i)=d$$
+
+所以点积的标准差是 $\sqrt{d}$。$d=64$ 时 logits 的尺度就是 8 左右，
+softmax 会被推到极端（几乎 one-hot），此时梯度 $\partial\alpha/\partial a\approx0$，学不动。
+除以 $\sqrt{d}$ 把方差重新拉回 1，softmax 才工作在「不软不硬」的区间。
+
+我在 `code/01` 里量了一遍：$d=64,T=16$ 时，不缩放的最大注意力权重 **0.992**，
+缩放后 **0.281**。差得非常明显。
+
+**masked softmax**：把不该看的位置填一个很大的负数再 softmax。
+
+$$\alpha_{ij}=\frac{\exp(a_{ij}+M_{ij})}{\sum_k\exp(a_{ik}+M_{ik})},\qquad M_{ij}=\begin{cases}0&\text{可见}\\-\infty&\text{不可见}\end{cases}$$
+
+**踩坑**：不能填 0！$\exp(0)=1$ 是「最该看」的权重，填 0 等于把不该看的位置放到最大。
+必须填 $-\infty$（实现里用 $-10^6$，避免整行都是 $-\infty$ 时出 `nan`）。
