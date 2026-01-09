@@ -202,3 +202,38 @@ p_{i,2j+1}=\cos\left(\frac{i}{10000^{2j/d}}\right)$$
 
 **回答笔记问题 2 的延伸**：位置编码是**加**在词嵌入上的，不是拼接。
 加法不增加维度，而且因为两者都在同一个 $d$ 维空间，模型可以学着把「语义」和「位置」分开处理。
+
+## 10.6 Transformer 块
+
+$$\mathbf{z}=\mathrm{AddNorm}\left(\mathrm{MHA}(\mathbf{x},\mathbf{x},\mathbf{x})\right),\qquad
+\mathbf{y}=\mathrm{AddNorm}\left(\mathrm{FFN}(\mathbf{z})\right)$$
+
+两个子层，各带残差和 LayerNorm：
+
+1. **多头自注意力**：跨位置交换信息（「看看别的位置在干什么」）；
+2. **逐位置 FFN**：$d\to 4d\to d$，每个位置独立加工（「把看到的信息消化一下」）。
+
+我的理解：这两步的分工非常清晰 —— attention 是**纵向的**（沿序列），FFN 是**横向的**（沿特征）。
+缺了 FFN，模型只能在已有的值之间做加权平均，做不了非线性变换；
+缺了 attention，模型退化成逐位置的全连接，看不到上下文。
+
+**为什么用 LayerNorm 而不是 BatchNorm**：序列长度可变、batch 可能很小，
+batch 维上的统计量不稳定。LayerNorm 在特征维上归一化，与 batch 无关，天然适配变长序列。
+
+**踩坑清单**：
+
+1. **多头 reshape 漏了 `transpose(1,2)`**：形状对、数值错，和 `nn.MultiheadAttention` 差 0.98；
+2. **位置编码分母写成 $10000^{j/d}$**：频率范围缩了 100 倍，相邻位置点积 0.9987；
+3. **mask 填 0 而不是 $-\infty$**：等于告诉模型「这些位置最该看」；
+4. **点积忘了除 $\sqrt{d}$**：$d=64$ 时最大注意力权重 0.992，softmax 饱和、梯度消失；
+5. **`nn.MultiheadAttention` 默认 `batch_first=False`**：输入是 $(T,N,d)$，忘了设就静默跑错。
+
+## 还没搞清楚
+
+- post-LN（先子层再 AddNorm）需要 learning rate warmup，pre-LN 不需要 ——
+  我知道这个经验事实，但没想清楚为什么。猜测是 post-LN 的残差路径上多了一个 LN，
+  初期梯度尺度不稳；
+- 为什么 FFN 的隐层是 $4d$？书上没说。我猜和「参数量与 attention 相当」有关
+  （attention $4d^2$，FFN $8d^2$，量级接近）；
+- 多头真的需要 $h$ 个独立的 $\mathbf{W}^{(v)}$ 吗？有些工作共享 $v$ 投影也work，
+  说明「多样性」主要来自 $q,k$ 的子空间。这条我没做实验。
