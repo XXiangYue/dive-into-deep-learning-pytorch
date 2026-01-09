@@ -85,3 +85,46 @@ def scaling_demo(d=64, T=16, seed=0):
     raw = (q @ k.T).softmax(dim=-1)
     scaled = ((q @ k.T) / d ** 0.5).softmax(dim=-1)
     return raw.max().item(), scaled.max().item()
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+
+    # 1) 核回归：w 越小曲线越贴合噪声
+    x_train = torch.rand(40) * 5
+    y_train = torch.sin(x_train) + 0.5 * torch.randn(40)
+    x_test = torch.linspace(0, 5, 6)
+    for w in (0.5, 2.0):
+        y_hat, alpha = nadaraya_watson(x_train, y_train, x_test, w)
+        print(f"w={w}: 预测 {[round(v, 2) for v in y_hat.tolist()]}")
+        print(f"      权重最大值 {alpha.max().item():.3f}（越小说明越平滑）")
+
+    # 2) 可学习的带宽：只对这一批点拟合，看 w 会收敛到哪
+    pool = AttentionPooling(init_w=1.0)
+    opt = torch.optim.SGD(pool.parameters(), lr=0.05)
+    target = torch.sin(x_test)
+    for _ in range(50):
+        opt.zero_grad()
+        pred, _ = pool(x_train, y_train, x_test)
+        loss = ((pred - target) ** 2).mean()
+        loss.backward()
+        opt.step()
+    print(f"学到的带宽 w = {pool.w.item():.3f}")
+
+    # 3) 加性 vs 点积：形状必须一致
+    q = torch.randn((2, 4, 8))
+    k = torch.randn((2, 6, 8))
+    v = torch.randn((2, 6, 8))
+    out_a, attn_a = AdditiveAttention(8)(q, k, v)
+    out_d, attn_d = dot_product_attention(q, k, v)
+    print("加性:", tuple(out_a.shape), tuple(attn_a.shape),
+          "| 点积:", tuple(out_d.shape), tuple(attn_d.shape))
+
+    # 4) 屏蔽：每条样本只看前 3 个位置
+    valid_len = torch.tensor([3, 3])
+    _, attn_m = dot_product_attention(q, k, v, valid_len)
+    print("屏蔽后第 4 位及以后的权重和:", attn_m[:, :, 3:].sum().item())
+
+    # 5) 除以 sqrt(d) 的必要性
+    raw_max, scaled_max = scaling_demo()
+    print(f"最大注意力权重: 不缩放 {raw_max:.3f} / 缩放后 {scaled_max:.3f}")
