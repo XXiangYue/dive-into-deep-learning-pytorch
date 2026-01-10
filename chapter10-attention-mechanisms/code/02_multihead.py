@@ -92,3 +92,38 @@ def make_recall_data(num=512, T=8, d=32, seed=0):
     idx = torch.randint(0, T, (num,), generator=g)
     query = keys[torch.arange(num), idx]
     return query, keys, values, idx
+
+
+def train_recall(num_heads, epochs=6, lr=3e-3, seed=0):
+    """训练一个多头注意力做联想召回，返回最终准确率。"""
+    torch.manual_seed(seed)
+    query, keys, values, idx = make_recall_data(seed=seed)
+    net = RecallNet(d_model=32, num_heads=num_heads)
+    opt = torch.optim.Adam(net.parameters(), lr=lr)
+    loss_fn = nn.CrossEntropyLoss()
+    for _ in range(epochs):
+        perm = torch.randperm(query.shape[0])
+        for i in range(0, query.shape[0], 64):
+            j = perm[i:i + 64]
+            opt.zero_grad()
+            logits = net(query[j], keys[j], values[j])
+            loss = loss_fn(logits, idx[j])
+            loss.backward()
+            opt.step()
+    with torch.no_grad():
+        acc = (net(query, keys, values).argmax(dim=-1) == idx).float().mean().item()
+    params = sum(p.numel() for p in net.parameters())
+    return acc, params
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+
+    print("手写多头 vs nn.MultiheadAttention 最大误差:",
+          f"{compare_with_nn():.2e}")
+
+    print("\n头数扫描（d_model=32 固定，任务：联想召回）")
+    for heads in (1, 2, 4, 8):
+        acc, params = train_recall(heads)
+        print(f"  heads={heads}: acc {acc:.3f}, head_dim {32 // heads:2d}, "
+              f"参数量 {params}")
