@@ -2,6 +2,9 @@
 
 多头最容易错的地方是张量的 transpose 顺序 —— 漏一次也能 reshape 成功（因为
 num_heads * head_dim == d_model），形状对、数值全错。所以必须做数值对数。
+
+返工记录：第一版拼回 (N,Tq,d) 时直接 reshape，漏了 transpose(1,2)，
+h 维和位置维被混在一起。形状完全合法，数值和 nn 差 9.8e-01。
 """
 
 import torch
@@ -37,7 +40,8 @@ class MultiHeadAttention(nn.Module):
             scores = scores.masked_fill(mask == 0, -1e6)
         attn = scores.softmax(dim=-1)
         out = attn @ v                                   # (N,h,Tq,dh)
-        out = out.reshape(N, Tq, self.d_model)           # 拼回 (N,Tq,d)
+        # 先转回 (N,Tq,h,dh)，让 head 维挨着 dh，才能直接 reshape 成 d_model
+        out = out.transpose(1, 2).reshape(N, Tq, self.d_model)
         return self.W_o(out), attn
 
 
