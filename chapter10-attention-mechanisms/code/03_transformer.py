@@ -98,3 +98,68 @@ class TransformerBlock(nn.Module):
         X = self.addnorm1(X, self.dropout(Y))
         X = self.addnorm2(X, self.dropout(self.ffn(X)))
         return X, attn
+
+
+class PosSensitiveNet(nn.Module):
+    """位置敏感任务：判断第一个 token 的奇偶性。
+
+    use_pe=False 时模型对输入顺序等变，池化后看不出谁在第一位，这类任务学不动。
+    """
+
+    def __init__(self, vocab_size=8, d_model=32, num_heads=4, d_ff=64,
+                 use_pe=True, max_len=16):
+        super().__init__()
+        self.embed = nn.Embedding(vocab_size, d_model)
+        self.pe = PositionalEncoding(d_model, max_len) if use_pe else None
+        self.block = TransformerBlock(d_model, num_heads, d_ff)
+        self.fc = nn.Linear(d_model, 2)
+
+    def forward(self, X):
+        h = self.embed(X)
+        if self.pe is not None:
+            h = self.pe(h)
+        h, _ = self.block(h)
+        return self.fc(h.mean(dim=1))       # 均值池化后做二分类
+
+
+def make_task(num=1024, T=8, V=8, seed=0):
+    """标签 = 第一个 token 的奇偶性。"""
+    g = torch.Generator().manual_seed(seed)
+    X = torch.randint(0, V, (num, T), generator=g)
+    return X, (X[:, 0] % 2)
+
+
+def train_quick(net, X, Y, epochs=6, lr=3e-3, batch_size=64):
+    opt = torch.optim.Adam(net.parameters(), lr=lr)
+    loss_fn = nn.CrossEntropyLoss()
+    for epoch in range(1, epochs + 1):
+        perm = torch.randperm(X.shape[0])
+        for i in range(0, X.shape[0], batch_size):
+            j = perm[i:i + batch_size]
+            opt.zero_grad()
+            loss = loss_fn(net(X[j]), Y[j])
+            loss.backward()
+            opt.step()
+        if epoch % 3 == 0:
+            with torch.no_grad():
+                acc = (net(X).argmax(dim=1) == Y).float().mean().item()
+            print(f"  epoch {epoch}: loss {loss.item():.3f}, acc {acc:.3f}")
+    return acc
+
+
+if __name__ == "__main__":
+    torch.manual_seed(0)
+    X, Y = make_task()
+
+    # 位置编码的点积结构：相邻位置应该明显不同
+    pe = PositionalEncoding(32, 32).pe[0]
+    pe = torch.nn.functional.normalize(pe, dim=1)
+    print("相邻位置点积:", f"{(pe[:-1] * pe[1:]).sum(dim=1).mean().item():.4f}",
+          "| 相隔 16 位点积:",
+          f"{(pe[:-16] * pe[16:]).sum(dim=1).mean().item():.4f}")
+
+    for use_pe in (False, True):
+        net = PosSensitiveNet(use_pe=use_pe)
+        print("有位置编码" if use_pe else "无位置编码")
+        print("  参数量:", sum(p.numel() for p in net.parameters()))
+        train_quick(net, X, Y)
