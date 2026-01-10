@@ -39,3 +39,56 @@ class MultiHeadAttention(nn.Module):
         out = attn @ v                                   # (N,h,Tq,dh)
         out = out.reshape(N, Tq, self.d_model)           # 拼回 (N,Tq,d)
         return self.W_o(out), attn
+
+
+def load_into_nn(nn_mha, mine):
+    """把手写多头搬进 nn.MultiheadAttention。
+
+    nn 的 in_proj_weight 是 (3d, d)，按 q、k、v 三块纵向拼起来。
+    """
+    with torch.no_grad():
+        nn_mha.in_proj_weight.copy_(torch.cat(
+            [mine.W_q.weight, mine.W_k.weight, mine.W_v.weight], dim=0))
+        nn_mha.in_proj_bias.copy_(torch.cat(
+            [mine.W_q.bias, mine.W_k.bias, mine.W_v.bias], dim=0))
+        nn_mha.out_proj.weight.copy_(mine.W_o.weight)
+        nn_mha.out_proj.bias.copy_(mine.W_o.bias)
+    return nn_mha
+
+
+def compare_with_nn(seed=0, d_model=16, num_heads=4, T=6):
+    """同权重下比较手写多头与 nn.MultiheadAttention 的最大误差。"""
+    g = torch.Generator().manual_seed(seed)
+    mine = MultiHeadAttention(d_model, num_heads)
+    ref = nn.MultiheadAttention(d_model, num_heads, batch_first=True)
+    load_into_nn(ref, mine)
+    X = torch.randn((2, T, d_model), generator=g)
+    out_mine, _ = mine(X, X, X)
+    out_ref, _ = ref(X, X, X, need_weights=False)
+    return (out_mine - out_ref).abs().max().item()
+
+
+class RecallNet(nn.Module):
+    """联想召回：query 等于某个 key，模型要指出是哪一个。
+
+    query 过一遍注意力，再用输出与每个 value 的内积当位置打分 ——
+    这是检验「注意力能不能真的定位」的最小任务。
+    """
+
+    def __init__(self, d_model=32, num_heads=4):
+        super().__init__()
+        self.attn = MultiHeadAttention(d_model, num_heads)
+
+    def forward(self, query, keys, values):
+        out, _ = self.attn(query[:, None, :], keys, values)   # (N,1,d)
+        return torch.einsum("nqd,nkd->nqk", out, values).squeeze(1)
+
+
+def make_recall_data(num=512, T=8, d=32, seed=0):
+    """每个样本：T 个随机 key，query 随机挑其中一个。"""
+    g = torch.Generator().manual_seed(seed)
+    keys = torch.randn((num, T, d), generator=g)
+    values = torch.randn((num, T, d), generator=g)
+    idx = torch.randint(0, T, (num,), generator=g)
+    query = keys[torch.arange(num), idx]
+    return query, keys, values, idx
