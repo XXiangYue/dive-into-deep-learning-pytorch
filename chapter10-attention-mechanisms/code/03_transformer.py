@@ -32,3 +32,69 @@ class PositionalEncoding(nn.Module):
     def forward(self, X):
         """X:(N,T,d)；按 T 截取编码，不引入额外参数。"""
         return X + self.pe[:, :X.shape[1]]
+
+
+class MultiHeadAttention(nn.Module):
+    """多头自注意力（q/k/v 合并成一次投影，少两次 kernel 启动）。"""
+
+    def __init__(self, d_model, num_heads):
+        super().__init__()
+        assert d_model % num_heads == 0
+        self.d_model, self.num_heads = d_model, num_heads
+        self.head_dim = d_model // num_heads
+        self.qkv = nn.Linear(d_model, 3 * d_model)
+        self.W_o = nn.Linear(d_model, d_model)
+
+    def forward(self, X, mask=None):
+        """X:(N,T,d)；返回 (N,T,d) 与注意力权重。"""
+        N, T, _ = X.shape
+        h, dh = self.num_heads, self.head_dim
+        qkv = self.qkv(X).reshape(N, T, 3, h, dh).permute(2, 0, 3, 1, 4)
+        q, k, v = qkv[0], qkv[1], qkv[2]             # 各 (N,h,T,dh)
+        scores = q @ k.transpose(-2, -1) / dh ** 0.5
+        if mask is not None:
+            scores = scores.masked_fill(mask == 0, -1e6)
+        attn = scores.softmax(dim=-1)
+        out = (attn @ v).transpose(1, 2).reshape(N, T, self.d_model)
+        return self.W_o(out), attn
+
+
+class AddNorm(nn.Module):
+    """残差 + LayerNorm。序列不能用 BatchNorm：长度可变、batch 又小。"""
+
+    def __init__(self, d_model):
+        super().__init__()
+        self.norm = nn.LayerNorm(d_model)
+
+    def forward(self, X, Y):
+        return self.norm(X + Y)
+
+
+class PositionWiseFFN(nn.Module):
+    """逐位置前馈：d -> 4d -> d，对每个位置独立作用。"""
+
+    def __init__(self, d_model, d_ff):
+        super().__init__()
+        self.fc1 = nn.Linear(d_model, d_ff)
+        self.fc2 = nn.Linear(d_ff, d_model)
+
+    def forward(self, X):
+        return self.fc2(torch.relu(self.fc1(X)))
+
+
+class TransformerBlock(nn.Module):
+    """一个 Transformer 块：自注意力交换信息，FFN 逐位置加工，各带残差和 LN。"""
+
+    def __init__(self, d_model, num_heads, d_ff, dropout=0.0):
+        super().__init__()
+        self.attention = MultiHeadAttention(d_model, num_heads)
+        self.addnorm1 = AddNorm(d_model)
+        self.ffn = PositionWiseFFN(d_model, d_ff)
+        self.addnorm2 = AddNorm(d_model)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, X, mask=None):
+        Y, attn = self.attention(X, mask)
+        X = self.addnorm1(X, self.dropout(Y))
+        X = self.addnorm2(X, self.dropout(self.ffn(X)))
+        return X, attn
