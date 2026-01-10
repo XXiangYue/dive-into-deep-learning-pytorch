@@ -3,6 +3,10 @@
 
 任务：判断序列第一个 token 的奇偶性。不加位置编码时自注意力对顺序是等变的，
 模型根本不知道哪个是第一个，这个任务必然学不动。
+
+返工记录：第一版把分母写成 10000^{j/d}（`arange(0,d,2)` 已经带了 2，我又多除了一个 2），
+频率范围从 [1, 1e-4] 缩成 [1, 1e-2]，相邻位置的编码几乎一样（点积 0.9987），
+位置信息等于没有。改成 10000^{2j/d} 之后相邻位置点积降到 0.5392。
 """
 
 import math
@@ -22,7 +26,7 @@ class PositionalEncoding(nn.Module):
         super().__init__()
         pe = torch.zeros(max_len, d_model)
         pos = torch.arange(max_len, dtype=torch.float32).unsqueeze(1)
-        # arange(0, d, 2) 已经带了那个 2，所以这里只除以 d
+        # arange(0, d, 2) 给出的是 2j，所以这里只除以 d 就得到 10000^{2j/d}
         div = torch.exp(torch.arange(0, d_model, 2, dtype=torch.float32)
                         * (-math.log(10000.0) / d_model))
         pe[:, 0::2] = torch.sin(pos * div)
