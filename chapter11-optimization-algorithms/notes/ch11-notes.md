@@ -69,3 +69,36 @@ $$\min_{\mathbf{w}} \; \frac{1}{n}\sum_{i=1}^{n} l(\mathbf{w}, \mathbf{x}_i, y_i
 **踩坑**：一开始我在二维平面上找鞍点，怎么调都找不到「梯度为 0 但两侧一升一降」的点。
 后来才想明白：二维的鞍点太罕见了，鞍点论证本来就是高维现象。
 我用手写的 $f(x,y)=x^2-y^2$ 验证了一下公式，但没法用「低维画图」来体会它的普遍性。
+
+## 11.2 凸性：一阶信息就够用的许可证
+
+- 凸集：$\forall \mathbf{x},\mathbf{y}\in X,\ \alpha\in[0,1]$，有 $\alpha\mathbf{x}+(1-\alpha)\mathbf{y}\in X$。
+- 凸函数：$f(\alpha\mathbf{x}+(1-\alpha)\mathbf{y}) \le \alpha f(\mathbf{x})+(1-\alpha)f(\mathbf{y})$。
+- 一阶判定（最有用的一条）：
+
+$$f(\mathbf{y}) \ge f(\mathbf{x}) + \nabla f(\mathbf{x})^\top(\mathbf{y}-\mathbf{x}).$$
+
+  几何含义：**凸函数永远在自己切平面的上方**。于是「梯度为 0」就等价于「全局最小」，
+  因为右边在 $\nabla f(\mathbf{x})=0$ 时退化成 $f(\mathbf{y})\ge f(\mathbf{x})$。
+- 二阶判定：$\nabla^2 f(\mathbf{x}) \succeq 0$（半正定）。
+- 强凸：存在 $\mu>0$ 使
+
+$$f(\mathbf{y}) \ge f(\mathbf{x}) + \nabla f(\mathbf{x})^\top(\mathbf{y}-\mathbf{x}) + \frac{\mu}{2}\lVert \mathbf{y}-\mathbf{x}\rVert^2,$$
+
+  强凸才谈得上「收敛速率」，普通凸只能谈 $\lVert\nabla f\rVert\to 0$。
+
+**Jensen 不等式**是我这一节收获最大的工具：
+
+$$f\big(\mathbb{E}[X]\big) \le \mathbb{E}\big[f(X)\big].$$
+
+它把「期望」从函数里面搬到外面（或反过来），后面推 SGD 的收敛界、
+推 EM 算法的下界（ELBO）都是它在干活。我把它记成「凸函数：平均的函数 ≤ 函数的平均」。
+
+**我为什么这么理解**：凸性不是「数学家的洁癖」，而是**允许我们只用一阶信息就做出全局判断**的许可证。
+非凸问题上所有「收敛到全局最优」的证明都必须绕道（比如加噪声、或者只证到驻点）。
+
+**踩坑**：我一开始以为 $f(\mathbf{w})=\frac12\mathbf{w}^\top Q\mathbf{w}$ 只要 $Q$ 有正元素就凸。
+正确条件是 $Q\succeq 0$。我构造的旋转矩阵版本
+$Q=R\,\mathrm{diag}(1,12)\,R^\top$ 特征值是 $(1,12)$，都是正的，所以它是**凸但病态**的。
+这也解释了为什么在这个函数上 SGD 会 zigzag 但绝不会发散 —— 凸性保证了梯度场最终把人拉回去，
+病态只影响速度。
