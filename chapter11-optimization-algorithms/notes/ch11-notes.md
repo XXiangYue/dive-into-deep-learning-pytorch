@@ -102,3 +102,36 @@ $$f\big(\mathbb{E}[X]\big) \le \mathbb{E}\big[f(X)\big].$$
 $Q=R\,\mathrm{diag}(1,12)\,R^\top$ 特征值是 $(1,12)$，都是正的，所以它是**凸但病态**的。
 这也解释了为什么在这个函数上 SGD 会 zigzag 但绝不会发散 —— 凸性保证了梯度场最终把人拉回去，
 病态只影响速度。
+
+## 11.3 梯度下降：学习率有硬上界
+
+一维情形，在 $x_0$ 处做二阶泰勒展开：
+
+$$f(x) \approx f(x_0) + f'(x_0)(x-x_0) + \frac{L}{2}(x-x_0)^2,$$
+
+令 $x = x_0 - \eta f'(x_0)$ 代入，得到
+
+$$f(x) \approx f(x_0) - \eta f'(x_0)^2 + \frac{L\eta^2}{2}f'(x_0)^2 = f(x_0) - \eta\left(1-\frac{L\eta}{2}\right)f'(x_0)^2,$$
+
+要让它下降必须 $\eta < 2/L$。这就是「学习率上界」的来源，$L$ 是梯度的 Lipschitz 常数。
+
+在二次型 $f=\frac12\mathbf{w}^\top Q\mathbf{w}$ 上可以把误差写成显式形式：
+沿特征向量 $\mathbf{u}_i$ 的分量每步乘上 $(1-\eta\lambda_i)$。
+最优学习率
+
+$$\eta^\star = \frac{2}{\lambda_{\max}+\lambda_{\min}},$$
+
+此时误差按 $\left(\frac{\kappa-1}{\kappa+1}\right)^t$ 收敛，$\kappa=\lambda_{\max}/\lambda_{\min}$。
+
+**实测对照**：我的 $Q$ 特征值是 $1$ 和 $12$，$\kappa=12$，
+理论最优 $\eta^\star = 2/13 \approx 0.154$，收敛因子 $11/13\approx 0.846$。
+我图省事用了 $\eta=0.06$（离上界 $2/12=0.167$ 比较远），
+实测要 72 步才把 loss 压到 $10^{-2}$，和「$\eta$ 越接近最优越快」的结论一致。
+
+**牛顿法**：$\mathbf{w}\leftarrow\mathbf{w}-H^{-1}\nabla f(\mathbf{w})$。
+对二次型一步到位（因为 $H$ 就是 $Q$，$Q^{-1}Q\mathbf{w}=\mathbf{w}$），
+但每步要 $O(d^3)$ 解线性方程组、存 $O(d^2)$ 的矩阵。
+深度网络参数量 $10^8$ 时这完全不可行 —— 这就是为什么大家老老实实用一阶方法。
+
+**踩坑**：我第一版把 $\eta$ 写成 0.2（> $2/12$），loss 直接 NaN。
+当时以为是代码 bug，实际是数学上的发散条件被触发。加了 loss 断言之后才定位到。
