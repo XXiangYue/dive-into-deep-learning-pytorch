@@ -64,3 +64,26 @@ class SGD(Optimizer):
             for p in self.params:
                 if p.grad is not None:
                     p -= self.lr * p.grad
+
+
+class Momentum(Optimizer):
+    r"""动量法：$v \leftarrow \beta v + g$，$w \leftarrow w - \eta v$。
+
+    这里累积的是**梯度本身**，不是 $\beta v + (1-\beta)g$。
+    两种写法只差一个 $1/(1-\beta)$ 的尺度：稳态下 $v \approx g/(1-\beta)$，
+    所以本实现的等效学习率是 $\eta/(1-\beta)$。$\beta=0.9$ 时等效 $\eta$ 放大 10 倍，
+    沿用 SGD 的 $\eta$ 会直接过冲 —— 我第一次就是这么翻车的。
+    """
+
+    def __init__(self, params, lr=0.01, beta=0.9):
+        super().__init__(params, lr)
+        self.beta = beta
+        self.v = [torch.zeros_like(p) for p in self.params]
+
+    def step(self):
+        with torch.no_grad():
+            for p, v in zip(self.params, self.v):
+                if p.grad is None:
+                    continue
+                v.mul_(self.beta).add_(p.grad)   # 原地操作，省一次张量分配
+                p -= self.lr * v
