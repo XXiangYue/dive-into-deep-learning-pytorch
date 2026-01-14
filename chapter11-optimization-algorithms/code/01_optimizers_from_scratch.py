@@ -87,3 +87,48 @@ class Momentum(Optimizer):
                     continue
                 v.mul_(self.beta).add_(p.grad)   # 原地操作，省一次张量分配
                 p -= self.lr * v
+
+
+class AdaGrad(Optimizer):
+    r"""$s \leftarrow s + g^2$，$w \leftarrow w - \eta g/(\sqrt{s}+\epsilon)$。
+
+    $s$ 只增不减，有效学习率 $\eta/\sqrt{s}$ 单调下降。
+    凸问题上 regret 有界很漂亮，但深网络里跑几百步后就走不动了 ——
+    这个缺点不是调参能救的，只能换 RMSProp。
+    """
+
+    def __init__(self, params, lr=0.2, eps=1e-6):
+        super().__init__(params, lr)
+        self.eps = eps
+        self.s = [torch.zeros_like(p) for p in self.params]
+
+    def step(self):
+        with torch.no_grad():
+            for p, s in zip(self.params, self.s):
+                if p.grad is None:
+                    continue
+                s.addcmul_(p.grad, p.grad, value=1.0)   # s += g * g
+                p -= self.lr / (s.sqrt() + self.eps) * p.grad
+
+
+class RMSProp(Optimizer):
+    r"""$s \leftarrow \beta s + (1-\beta) g^2$，其余同 AdaGrad。
+
+    $\epsilon$ 放在根号**外面**，与 ``torch.optim.RMSprop`` 一致。
+    d2l 书上写的是 $\sqrt{s+\epsilon}$；$\epsilon$ 很小时两者等价，
+    但把 $\epsilon$ 调大会得到完全不同的有效学习率，我对齐时踩过这个坑。
+    """
+
+    def __init__(self, params, lr=0.01, beta=0.9, eps=1e-6):
+        super().__init__(params, lr)
+        self.beta = beta
+        self.eps = eps
+        self.s = [torch.zeros_like(p) for p in self.params]
+
+    def step(self):
+        with torch.no_grad():
+            for p, s in zip(self.params, self.s):
+                if p.grad is None:
+                    continue
+                s.mul_(self.beta).addcmul_(p.grad, p.grad, value=1.0 - self.beta)
+                p -= self.lr / (s.sqrt() + self.eps) * p.grad
