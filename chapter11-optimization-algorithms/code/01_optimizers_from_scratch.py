@@ -132,3 +132,88 @@ class RMSProp(Optimizer):
                     continue
                 s.mul_(self.beta).addcmul_(p.grad, p.grad, value=1.0 - self.beta)
                 p -= self.lr / (s.sqrt() + self.eps) * p.grad
+
+
+class Adam(Optimizer):
+    r"""Adam 第一版：一阶矩 $m$ 与二阶矩 $v$ 的指数加权。
+
+    **这一版漏了偏差修正**（$m/(1-\beta_1^t)$），
+    因为 $m$、$v$ 都从 0 初始化，前期 $\hat m/\sqrt{\hat v}$ 会被系统性放大。
+    先跑出来看看差多少，再改。
+    """
+
+    def __init__(self, params, lr=0.01, betas=(0.9, 0.999), eps=1e-8):
+        super().__init__(params, lr)
+        self.b1, self.b2 = betas
+        self.eps = eps
+        self.t = 0
+        self.m = [torch.zeros_like(p) for p in self.params]
+        self.v = [torch.zeros_like(p) for p in self.params]
+
+    def step(self):
+        self.t += 1
+        with torch.no_grad():
+            for p, m, v in zip(self.params, self.m, self.v):
+                if p.grad is None:
+                    continue
+                m.mul_(self.b1).add_(p.grad, alpha=1 - self.b1)
+                v.mul_(self.b2).addcmul_(p.grad, p.grad, value=1 - self.b2)
+                p -= self.lr * m / (v.sqrt() + self.eps)
+
+# 每个优化器给自己调过的学习率：它们的 eta 量纲本来就不同，
+# 强行共用一个值得到的对比没有意义。
+CONFIGS = [
+    ("SGD", SGD, dict(lr=0.06)),
+    ("Momentum", Momentum, dict(lr=0.012, beta=0.9)),
+    ("AdaGrad", AdaGrad, dict(lr=2.0)),
+    ("RMSProp", RMSProp, dict(lr=0.2, beta=0.9)),
+    ("Adam", Adam, dict(lr=0.45)),
+]
+
+SNAPSHOT_AT = (10, 20, 40, 80)
+
+
+def run(cls, steps=80, **kwargs):
+    """跑一个优化器，返回 (最终点, 关键步上的 loss 列表, 轨迹)。"""
+    w = init_w()
+    opt = cls([w], **kwargs)
+    traj = [w.detach().clone()]
+    losses = []
+    for it in range(1, steps + 1):
+        opt.zero_grad()
+        loss = loss_fn(w)
+        loss.backward()
+        opt.step()
+        traj.append(w.detach().clone())
+        if it in SNAPSHOT_AT:
+            losses.append(loss_fn(w).item())
+    return w.detach(), losses, torch.stack(traj)
+
+
+def check_against_torch(steps=40, lr=0.45):
+    """把自写 Adam 和 ``torch.optim.Adam`` 放在同一条轨迹上比。
+
+    这是唯一能证明「实现对了」的检查：不一致时差 1e-1 量级，
+    一致时差 1e-16 量级（float64），中间没有灰色地带。
+    """
+    mine = init_w()
+    ref = init_w()
+    opt_mine = Adam([mine], lr=lr)
+    opt_ref = torch.optim.Adam([ref], lr=lr)
+    for _ in range(steps):
+        opt_mine.zero_grad()
+        loss_fn(mine).backward()
+        opt_mine.step()
+        opt_ref.zero_grad()
+        loss_fn(ref).backward()
+        opt_ref.step()
+    return (mine.detach() - ref.detach()).abs().max().item()
+
+
+if __name__ == "__main__":
+    print(f"起点 loss = {loss_fn(init_w()).item():.3f}, Q 特征值 = {torch.linalg.eigvalsh(Q).tolist()}")
+    for name, cls, kw in CONFIGS:
+        w, losses, traj = run(cls, **kw)
+        snap = " ".join(f"{v:.3e}" for v in losses)
+        print(f"{name:9s} loss@10/20/40/80 = {snap}  w={[round(x, 4) for x in w.tolist()]}")
+    print(f"Adam vs torch.optim.Adam: max|dw| = {check_against_torch():.2e}")
