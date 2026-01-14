@@ -225,3 +225,40 @@ $\eta\lambda_{\max}/(1-\beta) < 2$。
 **踩坑**：我第一版把动量写成 $\mathbf{v}\leftarrow\beta\mathbf{v}+(1-\beta)\mathbf{g}$，
 然后沿用 SGD 的 $\eta$，结果发现动量法比 SGD 慢 10 倍，还以为自己实现错了。
 其实是等效步长差了 $1/(1-\beta)$，两种写法必须配不同的 $\eta$。
+
+## 11.7 AdaGrad：给每个坐标配一个步长
+
+$$\mathbf{s}_t = \mathbf{s}_{t-1} + \mathbf{g}_t\odot\mathbf{g}_t, \qquad
+\mathbf{w}_t = \mathbf{w}_{t-1} - \frac{\eta}{\sqrt{\mathbf{s}_t}+\epsilon}\odot\mathbf{g}_t.$$
+
+坐标 $i$ 上的有效学习率是 $\eta/\sqrt{\sum_{\tau\le t} g_{\tau,i}^2}$。
+**梯度一直很大的坐标自动降速，梯度小的坐标自动加速** ——
+这正是治「不同坐标尺度差 10 倍」的对症药。
+
+凸情形下它的 regret 是 $O(\sqrt{T})$，在「仅用一阶信息」的算法里是最优量级，
+这也是它当年流行的理论依据。
+
+**但 $\mathbf{s}$ 单调递增**，所以有效学习率单调递减。
+在深网络上跑几百步之后 $\sqrt{s}$ 已经把 $\eta$ 抵消掉了，模型基本不动。
+这是它的死穴，不是调参能解决的。
+
+## 11.8 RMSProp：把「累积」换成「遗忘」
+
+$$\mathbf{s}_t = \beta\mathbf{s}_{t-1} + (1-\beta)\mathbf{g}_t\odot\mathbf{g}_t, \qquad
+\mathbf{w}_t = \mathbf{w}_{t-1} - \frac{\eta}{\sqrt{\mathbf{s}_t}+\epsilon}\odot\mathbf{g}_t.$$
+
+只改了一行：把「加」换成「指数加权」。于是 $\mathbf{s}_t$ 只反映最近约 $1/(1-\beta)$ 步的梯度量级，
+学习率不再被历史永远压着。$\beta=0.9$ 对应 10 步窗口，也是对「非平稳」的一种妥协。
+
+**$\epsilon$ 的位置很重要**，这是本节真金白银的坑：
+
+- d2l 写 $\dfrac{\eta\mathbf{g}}{\sqrt{\mathbf{s}+\epsilon}}$（$\epsilon$ 在根号里）
+- PyTorch 写 $\dfrac{\eta\mathbf{g}}{\sqrt{\mathbf{s}}+\epsilon}$（$\epsilon$ 在根号外）
+
+$\epsilon=10^{-6}$ 时两者都看不出来，但如果因为梯度太小把 $\epsilon$ 调到 $10^{-2}$，
+根号内外的差别会直接改变有效学习率的量级。我为了和 `torch.optim` 对齐，
+统一用「根号外」的写法。
+
+**我为什么这么理解**：AdaGrad → RMSProp 这一步是整个家族里最漂亮的一步，
+它把「用历史总和估计尺度」换成「用最近窗口估计尺度」，
+一个 $\beta$ 同时解决了「学习率早衰」和「非平稳」两个问题。
