@@ -262,3 +262,59 @@ $\epsilon=10^{-6}$ 时两者都看不出来，但如果因为梯度太小把 $\e
 **我为什么这么理解**：AdaGrad → RMSProp 这一步是整个家族里最漂亮的一步，
 它把「用历史总和估计尺度」换成「用最近窗口估计尺度」，
 一个 $\beta$ 同时解决了「学习率早衰」和「非平稳」两个问题。
+
+## 11.9 Adadelta：连学习率都不要了
+
+Adadelta 同时维护两个 RMS：梯度平方的 RMS $\mathbf{s}$ 和**更新量平方**的 RMS $\Delta\mathbf{x}$：
+
+$$\mathbf{g}' = \frac{\sqrt{\Delta\mathbf{x}_{t-1}+\epsilon}}{\sqrt{\mathbf{s}_t+\epsilon}}\odot\mathbf{g}_t,
+\qquad \mathbf{x}_t = \mathbf{x}_{t-1}-\mathbf{g}'.$$
+
+**我为什么这么理解**：它的量纲是自洽的 —— 分子是「参数的单位」，分母是「梯度的单位」，
+除出来的 $\mathbf{g}'$ 正好又是参数单位，所以不需要 $\eta$。
+代价是失去了一个最有效的调节旋钮；实践中我宁可留着 $\eta$。
+
+## 11.10 Adam：一阶矩 + 二阶矩 + 偏差修正
+
+$$\mathbf{m}_t = \beta_1\mathbf{m}_{t-1} + (1-\beta_1)\mathbf{g}_t, \qquad
+\mathbf{v}_t = \beta_2\mathbf{v}_{t-1} + (1-\beta_2)\mathbf{g}_t^2,$$
+
+$$\hat{\mathbf{m}}_t = \frac{\mathbf{m}_t}{1-\beta_1^t}, \qquad
+\hat{\mathbf{v}}_t = \frac{\mathbf{v}_t}{1-\beta_2^t}, \qquad
+\mathbf{w}_t = \mathbf{w}_{t-1} - \frac{\eta\hat{\mathbf{m}}_t}{\sqrt{\hat{\mathbf{v}}_t}+\epsilon}.$$
+
+三个部件各管一件事：
+
+| 部件 | 作用 | 少了它会怎样 |
+|---|---|---|
+| $\mathbf{m}$（$\beta_1=0.9$） | 方向平滑，等价于动量 | 方向乱抖 |
+| $\mathbf{v}$（$\beta_2=0.999$） | 每坐标步长归一化 | 尺度敏感 |
+| $1/(1-\beta^t)$ | 修正零初始化带来的冷启动偏差 | 前几步步长偏大 $\approx 3.16$ 倍 |
+
+**偏差修正到底修了多少**：$t=1$ 时 $\mathbf{m}_1=(1-\beta_1)\mathbf{g}_1$，
+不修正就只剩真实梯度的 $1/10$；同理 $\mathbf{v}_1$ 只有 $1/1000$，
+而 $\mathbf{m}/\sqrt{\mathbf{v}}$ 的比值变成 $\frac{0.1g}{\sqrt{0.001g^2}}=3.16$。
+**所以「不修正」不是变慢，而是前期步子被放大约 3.16 倍** —— 我一开始记反了方向，
+直到把两种实现并排跑才看明白（见 `notes/run-log.md` 的返工记录）。
+
+**踩坑**（本章最值钱的一条）：我第一版 Adam 只写了
+
+$$\mathbf{w}_t=\mathbf{w}_{t-1}-\eta\frac{\mathbf{m}_t}{\sqrt{\mathbf{v}_t}+\epsilon},$$
+
+在二次函数上它居然比修正版更快收敛（80 步 loss $7.8\times10^{-3}$ vs $2.0\times10^{-2}$），
+我一度以为书上写错了。真相是：这个玩具问题上「步子大 3 倍」恰好合适，
+而固定 $\eta$ 的 Adam 在末端本来就下不去（$\hat{\mathbf{m}}/\sqrt{\hat{\mathbf{v}}}$ 的模长恒为 $O(1)$，
+步长不会自动减小）。判断标准不能是这条曲线，而是**和 `torch.optim.Adam` 的一致性** ——
+改完之后两者差 $10^{-16}$ 量级，我才敢说实现对了。
+
+## 11.11 怎么选（我的当前结论）
+
+| 场景 | 首选 | 理由 |
+|---|---|---|
+| CNN 图像分类 | SGD + momentum（$\eta$ 大、weight decay 调） | 大批量下泛化更好，社区超参成熟 |
+| Transformer / NLP | Adam / AdamW + warmup + 余弦衰减 | 稀疏梯度、尺度差异大，自适应几乎是必需 |
+| 稀疏特征（推荐、CTR） | AdaGrad / Adam | 每个特征独立步长天然合适 |
+| 快速原型 | Adam（$\eta=3\times10^{-4}$ 起） | 对 $\eta$ 不敏感，省调参时间 |
+| 需要极致精度 | SGD + momentum + 学习率衰减 | 末端 loss 能压得更低 |
+
+一句话：**自适应方法省的是调参时间，SGD 省的是泛化误差**。
