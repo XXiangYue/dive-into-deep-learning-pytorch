@@ -51,3 +51,17 @@ def momentum_rule(w, g, state, lr=0.012, beta=0.9):
     v = beta * v + g
     state["v"] = v
     return w - lr * v
+
+
+def adagrad_rule(w, g, state, lr=2.0, eps=1e-6):
+    r"""$s \leftarrow s+g^2$，学习率被 $\sqrt{s}$ 单调压低。"""
+    s = state.get("s", np.zeros_like(w)) + g * g
+    state["s"] = s
+    return w - lr * g / (np.sqrt(s) + eps)
+
+
+def rmsprop_rule(w, g, state, lr=0.2, beta=0.9, eps=1e-6):
+    r"""$s \leftarrow \beta s+(1-\beta)g^2$：只保留最近约 10 步的量级。"""
+    s = beta * state.get("s", np.zeros_like(w)) + (1 - beta) * g * g
+    state["s"] = s
+    return w - lr * g / (np.sqrt(s) + eps)
