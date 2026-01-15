@@ -101,3 +101,45 @@ def run(rule, steps=STEPS, start=START, **kwargs):
         w = rule(w, grad(w), state, **kwargs)
         traj.append(w.copy())
     return np.array(traj)
+
+
+def path_length(traj):
+    """轨迹总长度：用来量化 momentum 的「绕路」程度。"""
+    return float(np.sum(np.linalg.norm(np.diff(traj, axis=0), axis=1)))
+
+
+def plot_trajectories(trajs, path="out/traj_contours.png"):
+    """等高线 + 五条轨迹。等高线用对数间隔，否则远处的椭圆会挤成一团。"""
+    fig, ax = plt.subplots(figsize=(6.4, 5.2))
+    xs = np.linspace(-10.5, 3.5, 240)
+    ys = np.linspace(-9.5, 4.5, 240)
+    X, Y = np.meshgrid(xs, ys)
+    Z = 0.5 * (Q[0, 0] * X ** 2 + 2 * Q[0, 1] * X * Y + Q[1, 1] * Y ** 2)
+    ax.contour(X, Y, Z, levels=np.logspace(-1, 2.2, 14), cmap="Greys", linewidths=0.6)
+    for name, t in trajs.items():
+        ax.plot(t[:, 0], t[:, 1], marker="o", markersize=2.2, linewidth=1.2, label=name)
+        ax.plot(t[0, 0], t[0, 1], "k*", markersize=9)
+    ax.set_xlabel("$w_0$")
+    ax.set_ylabel("$w_1$")
+    ax.set_title("optimizer trajectories on an ill-conditioned quadratic")
+    ax.legend(loc="upper left", fontsize=8)
+    fig.tight_layout()
+    Path("out").mkdir(exist_ok=True)
+    fig.savefig(path, dpi=140)
+    plt.close(fig)
+    return path
+
+
+if __name__ == "__main__":
+    configs = {
+        "SGD": dict(lr=0.06),
+        "Momentum": dict(lr=0.012, beta=0.9),
+        "AdaGrad": dict(lr=2.0),
+        "RMSProp": dict(lr=0.2, beta=0.9),
+        "Adam": dict(lr=0.45),
+    }
+    trajs = {name: run(RULES[name], **kw) for name, kw in configs.items()}
+    print(f"起点 loss = {f(START):.3f}，{STEPS} 步后：")
+    for name, t in trajs.items():
+        print(f"  {name:9s} w={np.round(t[-1], 4)} loss={f(t[-1]):.3e} 轨迹长度={path_length(t):.2f}")
+    print("图已保存到", plot_trajectories(trajs))
