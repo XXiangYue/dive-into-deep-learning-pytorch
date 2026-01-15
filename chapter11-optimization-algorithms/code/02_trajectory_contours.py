@@ -65,3 +65,39 @@ def rmsprop_rule(w, g, state, lr=0.2, beta=0.9, eps=1e-6):
     s = beta * state.get("s", np.zeros_like(w)) + (1 - beta) * g * g
     state["s"] = s
     return w - lr * g / (np.sqrt(s) + eps)
+
+
+def adam_rule(w, g, state, lr=0.45, betas=(0.9, 0.999), eps=1e-8):
+    r"""Adam：$m,v$ 都做指数加权，再除以 $1-\beta^t$ 做偏差修正。
+
+    没有偏差修正时前几步的 $m/\sqrt{v}$ 会被放大约 3.16 倍，
+    轨迹在陡方向上会明显冲过头。
+    """
+    b1, b2 = betas
+    t = state.get("t", 0) + 1
+    m = b1 * state.get("m", np.zeros_like(w)) + (1 - b1) * g
+    v = b2 * state.get("v", np.zeros_like(w)) + (1 - b2) * g * g
+    state.update(t=t, m=m, v=v)
+    m_hat = m / (1 - b1 ** t)
+    v_hat = v / (1 - b2 ** t)
+    return w - lr * m_hat / (np.sqrt(v_hat) + eps)
+
+
+RULES = {
+    "SGD": sgd_rule,
+    "Momentum": momentum_rule,
+    "AdaGrad": adagrad_rule,
+    "RMSProp": rmsprop_rule,
+    "Adam": adam_rule,
+}
+
+
+def run(rule, steps=STEPS, start=START, **kwargs):
+    """跑一条轨迹，返回 (steps+1, 2) 的数组，第 0 行是起点。"""
+    w = np.array(start, dtype=float)
+    state = {}
+    traj = [w.copy()]
+    for _ in range(steps):
+        w = rule(w, grad(w), state, **kwargs)
+        traj.append(w.copy())
+    return np.array(traj)
