@@ -48,3 +48,34 @@ def build_model(hidden=16, seed=0):
         nn.Linear(hidden, hidden), nn.ReLU(),
         nn.Linear(hidden, 2),
     )
+
+
+def train(name, lr, epochs=120, batch_size=64, seed=0):
+    """返回 (最终 epoch 的平均训练 loss, 测试 acc, 耗时秒, 每个 epoch 的 loss)。"""
+    X, y = make_data(seed=seed)
+    n_train = 480
+    loader = DataLoader(TensorDataset(X[:n_train], y[:n_train]),
+                        batch_size=batch_size, shuffle=True)
+    test_X, test_y = X[n_train:], y[n_train:]
+
+    model = build_model(seed=seed)
+    criterion = nn.CrossEntropyLoss()
+    opt = OPTIMIZERS[name](model.parameters(), lr)
+
+    history = []
+    t0 = time.perf_counter()
+    for _ in range(epochs):
+        total, count = 0.0, 0
+        for xb, yb in loader:
+            opt.zero_grad()
+            loss = criterion(model(xb), yb)
+            loss.backward()
+            opt.step()
+            total += loss.item() * len(yb)
+            count += len(yb)
+        history.append(total / count)
+    seconds = time.perf_counter() - t0
+
+    with torch.no_grad():
+        acc = (model(test_X).argmax(1) == test_y).float().mean().item()
+    return history[-1], acc, seconds, history
