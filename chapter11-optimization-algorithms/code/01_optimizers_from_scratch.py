@@ -66,6 +66,7 @@ class SGD(Optimizer):
                     p -= self.lr * p.grad
 
 
+
 class Momentum(Optimizer):
     r"""动量法：$v \leftarrow \beta v + g$，$w \leftarrow w - \eta v$。
 
@@ -87,6 +88,7 @@ class Momentum(Optimizer):
                     continue
                 v.mul_(self.beta).add_(p.grad)   # 原地操作，省一次张量分配
                 p -= self.lr * v
+
 
 
 class AdaGrad(Optimizer):
@@ -134,12 +136,15 @@ class RMSProp(Optimizer):
                 p -= self.lr / (s.sqrt() + self.eps) * p.grad
 
 
-class Adam(Optimizer):
-    r"""Adam 第一版：一阶矩 $m$ 与二阶矩 $v$ 的指数加权。
 
-    **这一版漏了偏差修正**（$m/(1-\beta_1^t)$），
-    因为 $m$、$v$ 都从 0 初始化，前期 $\hat m/\sqrt{\hat v}$ 会被系统性放大。
-    先跑出来看看差多少，再改。
+class Adam(Optimizer):
+    r"""Adam：一阶矩 $m$ + 二阶矩 $v$ + 偏差修正。
+
+    $\hat m_t = m_t/(1-\beta_1^t)$，$\hat v_t = v_t/(1-\beta_2^t)$，
+    $w \leftarrow w - \eta\hat m_t/(\sqrt{\hat v_t}+\epsilon)$。
+
+    修正在 $t=1$ 时最明显：$m_1=(1-\beta_1)g_1$ 只有真实梯度的 1/10，
+    $v_1$ 只有 1/1000，比值被放大 $\sqrt{1000}/10 \approx 3.16$ 倍。
     """
 
     def __init__(self, params, lr=0.01, betas=(0.9, 0.999), eps=1e-8):
@@ -158,7 +163,11 @@ class Adam(Optimizer):
                     continue
                 m.mul_(self.b1).add_(p.grad, alpha=1 - self.b1)
                 v.mul_(self.b2).addcmul_(p.grad, p.grad, value=1 - self.b2)
-                p -= self.lr * m / (v.sqrt() + self.eps)
+                m_hat = m / (1 - self.b1 ** self.t)
+                v_hat = v / (1 - self.b2 ** self.t)
+                p -= self.lr * m_hat / (v_hat.sqrt() + self.eps)
+
+
 
 # 每个优化器给自己调过的学习率：它们的 eta 量纲本来就不同，
 # 强行共用一个值得到的对比没有意义。
