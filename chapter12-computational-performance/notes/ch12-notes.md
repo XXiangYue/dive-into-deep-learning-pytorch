@@ -219,3 +219,47 @@ $10^8$ 参数的模型 ≈ 0.8 GB/step。如果单步计算只要 100 ms，
 
 **校验**：分片加权平均的梯度 vs 整批梯度，最大绝对误差 $3.61\times10^{-16}$
 （float64 的加法结合律误差），说明实现是对的。
+
+## 12.6 多 GPU 的简洁实现：DataParallel 与 DDP
+
+| | `nn.DataParallel` | `nn.parallel.DistributedDataParallel` |
+|---|---|---|
+| 进程模型 | 单进程多线程 | 多进程（每卡一进程） |
+| 每步开销 | 复制模型到各卡（scatter） | 无复制，各进程持有自己的副本 |
+| 梯度同步 | 主卡 gather 再 scatter，Python 侧串行 | allreduce，**与反向传播重叠** |
+| GIL | 卡在 GIL 上，卡越多越慢 | 每进程独立 GIL |
+| 多机 | 不支持 | 支持 |
+| 现状 | 官方文档明确不推荐 | 标准做法 |
+
+**DDP 的关键设计**：反向传播是按层从后往前算的，DDP 把参数按 bucket 分组，
+某组的梯度都算完就立刻发 allreduce，让通信和后面的层计算重叠。
+这个「overlap」是 DDP 比 DP 快的主要原因，不是「多进程」本身。
+
+典型启动方式（我记下来，等有 GPU 时用）：
+
+```bash
+torchrun --nproc_per_node=4 train.py --batch-size 256
+```
+
+```python
+import torch.distributed as dist
+dist.init_process_group("nccl")          # 多机多卡；CPU 上用 "gloo"
+model = torch.nn.parallel.DistributedDataParallel(model, device_ids=[local_rank])
+sampler = torch.utils.data.DistributedSampler(dataset, shuffle=True)
+```
+
+**没有 GPU 也能验证逻辑**：`gloo` 后端支持 CPU，可以开 2 个进程
+（`torchrun --nproc_per_node=2`）把 `init_process_group` / `all_reduce` / `DistributedSampler`
+跑通。我暂时只在 CPU 线程池上验证了数学部分（见 12.5 的实测），
+进程组的部分留到有卡的时候补。
+
+**四个常踩的坑**：
+
+1. 忘了 `sampler.set_epoch(epoch)`：每个 epoch 的 shuffle 结果一样，等于没打乱。
+2. 每个进程都打印/保存：必须 `if rank == 0`。
+3. `find_unused_parameters=True`：能跑通但有性能代价，最好让所有参数都参与前向。
+4. 学习率按**全局** batch 缩放：4 卡 batch 64 = 全局 256，
+   lr 要按 256 的尺度设（配合 warmup）。
+
+**我为什么这么理解**：DP 是「一个 Python 进程指挥 k 张卡」，DDP 是「k 个进程各管一张卡」。
+前者的瓶颈是那个唯一的 Python 进程；后者在带宽允许时能线性扩展。
