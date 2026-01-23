@@ -24,3 +24,17 @@ def py_loop_add(a, b, out):
     for i in range(a.shape[0]):
         out[i] = a[i] + b[i]
     return out
+
+
+def bench_elementwise(sizes=SIZES, rng=None):
+    """返回 [(n, 循环耗时, 向量化耗时), ...]。"""
+    rng = rng or np.random.default_rng(0)
+    rows = []
+    for n in sizes:
+        a = rng.random(n)
+        b = rng.random(n)
+        out = np.empty(n)
+        t_loop = timeit(lambda: py_loop_add(a, b, out))
+        t_vec = timeit(lambda: a + b)
+        rows.append((n, t_loop, t_vec))
+    return rows
