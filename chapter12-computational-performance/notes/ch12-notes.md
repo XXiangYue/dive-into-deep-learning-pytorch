@@ -263,3 +263,29 @@ sampler = torch.utils.data.DistributedSampler(dataset, shuffle=True)
 
 **我为什么这么理解**：DP 是「一个 Python 进程指挥 k 张卡」，DDP 是「k 个进程各管一张卡」。
 前者的瓶颈是那个唯一的 Python 进程；后者在带宽允许时能线性扩展。
+
+## 12.7 参数服务器：中心化的一派
+
+结构：一组 worker + 一组 server，参数按 key 分片存在 server 上。
+
+```
+worker:  pull(w) -> 前反向 -> push(g)
+server:  收齐梯度 -> w <- w - eta * mean(g)
+```
+
+- **同步 SGD**：server 等所有 worker 的梯度才更新 —— 和 allreduce 语义相同，
+  但多了一跳（worker→server→worker）。带宽上不如 allreduce 的 ring 算法。
+- **异步 SGD**：谁到了就用谁的梯度，不等待。吞吐高，但梯度是**陈旧的**（stale），
+  用了 $\tau$ 步之前的参数算出来的梯度。收敛需要配合学习率衰减
+  （$\eta_t\propto 1/\sqrt{t}$ 之类）来容忍 staleness。
+- **一致性哈希**：worker 只和自己负责的 key 所在的 server 通信，减少广播。
+
+**为什么现在少用**：DDP 的 ring allreduce 通信量是 $2N$（$N$ 为参数量），与卡数无关；
+参数服务器要在 worker 和 server 之间各搬一次，还要处理负载不均和故障恢复。
+除非参数大到单卡放不下（要走模型并行 + 分布式存储），否则 allreduce 更划算。
+
+**我为什么这么理解**：这两条路的差别是「拓扑」。中心化拓扑适合「参数大到必须分片存」，
+去中心化拓扑适合「参数每张卡都放得下，只是要同步」。绝大多数训练属于后者。
+
+**踩坑**：我一开始以为参数服务器是「为了异步才发明的」，其实它最早解决的是
+「模型参数放不进一台机器的内存」。异步只是顺带得到的能力，而且代价不小。
