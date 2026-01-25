@@ -109,3 +109,51 @@ def check_equivalence(params, X, y, k=4, tol=1e-12):
     diffs = {key: float(np.abs(g_full[key] - g_par[key]).max()) for key in g_full}
     worst = max(diffs.values())
     return worst, worst < tol, diffs
+
+
+def bench_parallel(params, X, y, shard_counts=(1, 2, 4), repeat=3):
+    """量串行与并行的墙钟时间，返回 [(k, 串行秒, 并行秒, 加速比), ...]。"""
+    rows = []
+    for k in shard_counts:
+        shards = split_shards(X, y, k)
+
+        def serial():
+            for Xs, ys in shards:
+                loss_and_grads(params, Xs, ys)
+            return None
+
+        t_serial = timeit(serial, repeat)
+        t_par = timeit(lambda: grads_parallel(params, shards, workers=k), repeat)
+        rows.append((k, t_serial, t_par, t_serial / t_par))
+    return rows
+
+
+def timeit(fn, repeat=3, warmup=1):
+    """中位耗时（秒）。"""
+    for _ in range(warmup):
+        fn()
+    samples = []
+    for _ in range(repeat):
+        t0 = time.perf_counter()
+        fn()
+        samples.append(time.perf_counter() - t0)
+    return float(np.median(samples))
+
+
+if __name__ == "__main__":
+    params = init_params()
+    X, y = make_data()
+
+    worst, ok, diffs = check_equivalence(params, X, y, k=4)
+    print(f"分片梯度 vs 整批梯度：最大绝对误差 = {worst:.2e}，通过 = {ok}")
+    for key, d in diffs.items():
+        print(f"  {key:3s} max|dg| = {d:.2e}")
+
+    print("\n== 分片数 / 墙钟时间（4 核 CPU，numpy 多线程）==")
+    for k, t_serial, t_par, speedup in bench_parallel(params, X, y):
+        print(
+            f"k={k}  串行 {t_serial * 1e3:6.2f} ms  并行 {t_par * 1e3:6.2f} ms  "
+            f"加速比 {speedup:4.2f}x  效率 {speedup / k * 100:5.1f}%"
+        )
+    print("\n加速比远小于 k 的原因：numpy 只在部分算子上释放 GIL，")
+    print("且 4 个分片的 allreduce 还要多读写一遍梯度 —— 对应 GPU 上的通信开销。")
