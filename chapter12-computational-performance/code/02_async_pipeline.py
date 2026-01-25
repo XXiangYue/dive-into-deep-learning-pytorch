@@ -54,3 +54,85 @@ def bench_frontend_overhead(rng=None):
     t_small = timeit_median(many_small, repeat=5)
     t_big = timeit_median(lambda: big_a @ big_b, repeat=5)
     return t_small, t_big, t_small / REPEAT * 1e6
+
+
+class Pipeline:
+    """一个生产者/消费者流水线：submit 把任务入队，worker 线程取出来算。
+
+    ``maxsize=0`` 表示队列无界（提交永不阻塞）；
+    给一个小 ``maxsize`` 就会看到主线程被 worker 拖住 —— 这就是背压。
+    """
+
+    def __init__(self, maxsize=0):
+        self.q = queue.Queue(maxsize=maxsize)
+        self.results = []
+        self.worker = threading.Thread(target=self._loop, daemon=True)
+        self.worker.start()
+
+    def _loop(self):
+        while True:
+            item = self.q.get()
+            try:
+                if item is None:
+                    return
+                a, b = item
+                self.results.append(a @ b)
+            finally:
+                self.q.task_done()
+
+    def submit(self, a, b):
+        self.q.put((a, b))
+
+    def close(self):
+        self.q.put(None)
+        self.worker.join()
+
+
+def run_pipeline(n_tasks=200, maxsize=0, rng=None):
+    """返回 (提交完成耗时, 全部完成耗时, 完成的任务数)。"""
+    rng = rng or np.random.default_rng(1)
+    a = rng.random((32, 32))
+    b = rng.random((32, 32))
+
+    pipe = Pipeline(maxsize=maxsize)
+    t0 = time.perf_counter()
+    for _ in range(n_tasks):
+        pipe.submit(a, b)
+    t_submit = time.perf_counter() - t0
+    pipe.close()
+    t_total = time.perf_counter() - t0
+    return t_submit, t_total, len(pipe.results)
+
+def _py_loop_chunk(n, rng):
+    """纯 Python 循环：全程持有 GIL，多线程不可能加速。"""
+    a = rng.random(n)
+    b = rng.random(n)
+    out = np.empty(n)
+    for i in range(n):
+        out[i] = a[i] + b[i]
+    return out
+
+
+def _vec_chunk(n, rng):
+    """numpy 向量化：大段计算会释放 GIL，所以多线程能挤出一点加速。"""
+    return rng.random(n) + rng.random(n)
+
+
+def bench_threads(n=200000, workers=4, rng=None):
+    r"""串行跑 workers 次 vs 开 workers 个线程，看加速比。
+
+    返回值列表：[(名字, 串行秒, 并行秒, 加速比), ...]
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    rng = rng or np.random.default_rng(2)
+    rows = []
+    for name, fn, size in (("py_loop", _py_loop_chunk, n), ("numpy", _vec_chunk, n * 10)):
+        t_serial = timeit_median(lambda: [fn(size, rng) for _ in range(workers)], repeat=3)
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            def run_parallel():
+                return list(ex.map(lambda _: fn(size, rng), range(workers)))
+
+            t_par = timeit_median(run_parallel, repeat=3)
+        rows.append((name, t_serial, t_par, t_serial / t_par))
+    return rows
