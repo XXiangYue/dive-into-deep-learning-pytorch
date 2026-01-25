@@ -38,3 +38,15 @@ def bench_elementwise(sizes=SIZES, rng=None):
         t_vec = timeit(lambda: a + b)
         rows.append((n, t_loop, t_vec))
     return rows
+
+
+if __name__ == "__main__":
+    print("== 向量化 vs Python 循环 ==")
+    for n, t_loop, t_vec in bench_elementwise():
+        # 向量化那列经常量到 0.000 ms（计时器分辨率不够），
+        # 先用 1e-9 挡住除零，但这个比值明显不可信。
+        ratio = t_loop / max(t_vec, 1e-9)
+        print(
+            f"n={n:>8}  loop={t_loop * 1e3:7.2f} ms  "
+            f"vec={t_vec * 1e3:7.4f} ms  加速比={ratio:8.1f}x"
+        )
