@@ -136,3 +136,27 @@ def bench_threads(n=200000, workers=4, rng=None):
             t_par = timeit_median(run_parallel, repeat=3)
         rows.append((name, t_serial, t_par, t_serial / t_par))
     return rows
+
+
+if __name__ == "__main__":
+    print("== 前端开销：1000 次 8x8 vs 1 次 80x80（FLOPs 相同）==")
+    t_small, t_big, us_per_op = bench_frontend_overhead()
+    print(f"1000 次 8x8 = {t_small * 1e3:.3f} ms，单次 {us_per_op:.2f} us")
+    print(f"1 次  80x80 = {t_big * 1e3:.3f} ms")
+    print(f"比值 = {t_small / t_big:.1f}x；这部分差距全是调用/调度开销，不是算力")
+
+    print("\n== 流水线：提交 vs 执行 ==")
+    for maxsize in (0, 4):
+        t_submit, t_total, done = run_pipeline(maxsize=maxsize)
+        print(
+            f"maxsize={maxsize:<2} 完成 {done} 个任务：提交 {t_submit * 1e3:7.3f} ms，"
+            f"全部完成 {t_total * 1e3:7.2f} ms，提交只占 {t_submit / t_total * 100:5.1f}%"
+        )
+
+    print("\n== GIL：4 线程能不能加速 ==")
+    for name, t_serial, t_par, speedup in bench_threads():
+        print(
+            f"{name:8s} 串行 {t_serial * 1e3:7.1f} ms  4 线程 {t_par * 1e3:7.1f} ms  "
+            f"加速比 {speedup:4.2f}x"
+        )
+    print("\nGIL 锁死 Python 级循环；numpy 释放 GIL，但内存带宽是新的瓶颈。")
