@@ -72,3 +72,40 @@ def loss_and_grads(params, X, y):
     grads["W1"] = X.T @ dz1
     grads["b1"] = dz1.sum(axis=0)
     return loss, grads
+
+
+def split_shards(X, y, k):
+    """按样本切 k 片，返回 [(X_i, y_i), ...]。"""
+    return list(zip(np.array_split(X, k), np.array_split(y, k)))
+
+
+def allreduce_weighted(shard_grads, sizes):
+    r"""把各分片梯度按样本数加权平均：$\bar g = \sum_i \frac{n_i}{n} g_i$。
+
+    加权这一步不能省。$k$ 不能整除 $n$ 时各片大小不等，
+    直接取算术平均等价于给大分片更小的权重，得到的不是整批梯度。
+    """
+    total = float(sum(sizes))
+    out = {}
+    for key in shard_grads[0]:
+        out[key] = sum(g[key] * (n_i / total) for g, n_i in zip(shard_grads, sizes))
+    return out
+
+
+def grads_parallel(params, shards, workers):
+    """每个分片交给一个线程算梯度，再 allreduce。"""
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        futures = [ex.submit(loss_and_grads, params, Xs, ys) for Xs, ys in shards]
+        results = [f.result() for f in futures]
+    grads = [g for _, g in results]
+    sizes = [len(ys) for _, ys in shards]
+    return allreduce_weighted(grads, sizes)
+
+
+def check_equivalence(params, X, y, k=4, tol=1e-12):
+    """分片平均的梯度必须等于整批梯度，否则并行训练就是错的。"""
+    _, g_full = loss_and_grads(params, X, y)
+    g_par = grads_parallel(params, split_shards(X, y, k), workers=k)
+    diffs = {key: float(np.abs(g_full[key] - g_par[key]).max()) for key in g_full}
+    worst = max(diffs.values())
+    return worst, worst < tol, diffs
