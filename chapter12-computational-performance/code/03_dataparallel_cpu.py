@@ -23,3 +23,52 @@ import numpy as np
 
 N_SAMPLES = 4096
 D_IN, D_HIDDEN, D_OUT = 64, 32, 10
+
+
+def make_data(n=N_SAMPLES, seed=0):
+    """合成 10 类高斯 blob 数据，返回 (X, y)。"""
+    rng = np.random.default_rng(seed)
+    centers = rng.normal(0, 3.0, (D_OUT, D_IN))
+    y = rng.integers(0, D_OUT, n)
+    X = centers[y] + rng.normal(0, 1.0, (n, D_IN))
+    return X, y
+
+
+def init_params(seed=0):
+    rng = np.random.default_rng(seed)
+    return {
+        "W1": rng.normal(0, 0.1, (D_IN, D_HIDDEN)),
+        "b1": np.zeros(D_HIDDEN),
+        "W2": rng.normal(0, 0.1, (D_HIDDEN, D_OUT)),
+        "b2": np.zeros(D_OUT),
+    }
+
+
+def loss_and_grads(params, X, y):
+    r"""手写前向 + 反向，返回 (平均交叉熵, 梯度字典)。
+
+    这里不用 autograd：数据并行要核对的是「梯度怎么合并」，
+    梯度本身越透明越好。
+    """
+    z1 = X @ params["W1"] + params["b1"]
+    h = np.maximum(z1, 0.0)
+    logits = h @ params["W2"] + params["b2"]
+
+    shifted = logits - logits.max(axis=1, keepdims=True)
+    exp = np.exp(shifted)
+    prob = exp / exp.sum(axis=1, keepdims=True)
+    n = len(y)
+    loss = float(-np.log(prob[np.arange(n), y] + 1e-12).mean())
+
+    dlogits = prob.copy()
+    dlogits[np.arange(n), y] -= 1.0
+    dlogits /= n
+    grads = {
+        "W2": h.T @ dlogits,
+        "b2": dlogits.sum(axis=0),
+    }
+    dh = dlogits @ params["W2"].T
+    dz1 = dh * (z1 > 0)
+    grads["W1"] = X.T @ dz1
+    grads["b1"] = dz1.sum(axis=0)
+    return loss, grads
