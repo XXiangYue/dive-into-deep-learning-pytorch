@@ -22,3 +22,35 @@ import numpy as np
 SMALL = 8     # 小矩阵边长
 BIG = 80      # 与 1000 个 8x8 矩阵乘等 FLOPs：2*80**3 == 1000*2*8**3
 REPEAT = 1000
+
+
+def timeit_median(fn, repeat=7, warmup=1):
+    """中位耗时（秒），先预热一次。与 01 号文件里的实现一致，故意重复。"""
+    for _ in range(warmup):
+        fn()
+    samples = []
+    for _ in range(repeat):
+        t0 = time.perf_counter()
+        fn()
+        samples.append(time.perf_counter() - t0)
+    return float(np.median(samples))
+
+
+def bench_frontend_overhead(rng=None):
+    r"""同一份 FLOPs，拆成 1000 次小算子 vs 一次大算子。
+
+    返回 (小算子总耗时, 大算子耗时, 单次小算子耗时微秒)。
+    """
+    rng = rng or np.random.default_rng(0)
+    small_a = rng.random((SMALL, SMALL))
+    small_b = rng.random((SMALL, SMALL))
+    big_a = rng.random((BIG, BIG))
+    big_b = rng.random((BIG, BIG))
+
+    def many_small():
+        for _ in range(REPEAT):
+            small_a @ small_b
+
+    t_small = timeit_median(many_small, repeat=5)
+    t_big = timeit_median(lambda: big_a @ big_b, repeat=5)
+    return t_small, t_big, t_small / REPEAT * 1e6
