@@ -89,3 +89,47 @@ def soft_nms(boxes, scores, sigma=0.5, score_thresh=0.3):
         ious = box_iou(boxes[i : i + 1], boxes[rest])[0]
         scores[rest] *= np.exp(-(ious ** 2) / sigma)
     return np.array(keep, dtype=int), scores
+
+
+def demo_boxes():
+    """7 个框，重叠程度是刻意分档的（IoU 约 0.85 / 0.45 / 0.25 / 0.54）。
+
+    - 0/1、2/3、4/5 是三组「真物体 + 重复检测」；
+    - 6 号是**另一个真物体**，和 0 号靠得很近（IoU 0.54）——
+      这是硬阈值 NMS 最容易误删的场景，也是 Soft-NMS 存在的理由。
+    """
+    return np.array(
+        [
+            [10.0, 10.0, 60.0, 60.0],      # 0: 真物体 A
+            [12.0, 12.0, 58.0, 58.0],      # 1: A 的重复检测，IoU 0.846
+            [100.0, 20.0, 160.0, 90.0],    # 2: 真物体 B
+            [109.9, 31.6, 150.1, 78.4],    # 3: B 的重复检测，IoU 0.449
+            [30.0, 120.0, 90.0, 180.0],    # 4: 真物体 C
+            [45.0, 135.0, 75.0, 165.0],    # 5: C 的重复检测，IoU 0.250
+            [25.0, 10.0, 75.0, 60.0],      # 6: 真物体 D，和 A 并排站着
+        ]
+    )
+
+
+if __name__ == "__main__":
+    boxes = demo_boxes()
+    scores = np.array([0.95, 0.88, 0.92, 0.61, 0.75, 0.70, 0.80])
+
+    print("== 格式换算自检 ==")
+    corners = box_center_to_corner(box_corner_to_center(boxes))
+    print(f"corner -> center -> corner 最大误差 = {np.abs(corners - boxes).max():.2e}")
+
+    print("\n== 关键几对的 IoU ==")
+    for i, j in ((0, 1), (2, 3), (4, 5), (0, 6)):
+        iou = box_iou(boxes[i : i + 1], boxes[j : j + 1])[0, 0]
+        print(f"  IoU(box{i}, box{j}) = {iou:.3f}")
+
+    print("\n== NMS：阈值越松，保留越多 ==")
+    for th in (0.3, 0.5, 0.7):
+        keep = nms(boxes, scores, iou_thresh=th)
+        print(f"  thresh={th}: 保留 {len(keep)} 个 -> {keep.tolist()}")
+
+    print("\n== Soft-NMS（sigma=0.5, score_thresh=0.3）==")
+    keep, decayed = soft_nms(boxes, scores)
+    print(f"  保留 {len(keep)} 个 -> {keep.tolist()}")
+    print(f"  打折后的分数 = {np.round(decayed, 3).tolist()}")
