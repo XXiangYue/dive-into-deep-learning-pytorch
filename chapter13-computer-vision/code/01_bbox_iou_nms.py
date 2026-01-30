@@ -44,3 +44,48 @@ def box_iou(boxes1, boxes2):
     area2 = (boxes2[:, 2] - boxes2[:, 0]) * (boxes2[:, 3] - boxes2[:, 1])
     union = area1[:, None] + area2[None, :] - inter
     return inter / (union + EPS)
+
+
+def nms(boxes, scores, iou_thresh=0.5):
+    r"""贪心 NMS：每轮取分数最高的框，把与它 IoU 超过阈值的框删掉。
+
+    时间复杂度 $O(n^2)$（每轮算一次 IoU 向量），框多的时候是瓶颈。
+    返回值是「保留顺序」的下标，不是按分数排序的。
+    """
+    order = np.argsort(-scores)
+    keep = []
+    while order.size > 0:
+        i = int(order[0])
+        keep.append(i)
+        if order.size == 1:
+            break
+        ious = box_iou(boxes[i : i + 1], boxes[order[1:]])[0]
+        # 只留下 IoU <= 阈值的框，注意下标要跟着一起筛
+        order = order[1:][ious <= iou_thresh]
+    return np.array(keep, dtype=int)
+
+
+def soft_nms(boxes, scores, sigma=0.5, score_thresh=0.3):
+    r"""Soft-NMS：不直接删框，而是按 IoU 给分数打折后再参与排序。
+
+    $$s_i \leftarrow s_i \cdot \exp\left(-\frac{\mathrm{IoU}^2}{\sigma}\right)$$
+
+    好处是「两个真物体挨得很近」时不会硬删掉一个 —— 代价是阈值更难调，
+    而且分数不再有概率含义（打折后的 0.45 不代表 45% 的置信度）。
+    """
+    scores = scores.astype(np.float64).copy()
+    remaining = list(range(len(scores)))
+    keep = []
+    while remaining:
+        arr = np.array(remaining, dtype=int)
+        i = int(arr[np.argmax(scores[arr])])
+        if scores[i] < score_thresh:
+            break
+        keep.append(i)
+        remaining.remove(i)
+        if not remaining:
+            break
+        rest = np.array(remaining, dtype=int)
+        ious = box_iou(boxes[i : i + 1], boxes[rest])[0]
+        scores[rest] *= np.exp(-(ious ** 2) / sigma)
+    return np.array(keep, dtype=int), scores
