@@ -126,3 +126,96 @@ def detect_multiscale(scales, gt_boxes, rng, score_thresh=0.5, nms_thresh=0.5,
         keep = nms(boxes, scores, nms_thresh)
         boxes, scores = boxes[keep], scores[keep]
     return boxes, scores, per_scale
+
+
+def match_detections(boxes, scores, gt_boxes, iou_thresh=0.5):
+    """按分数从高到低贪心匹配，返回 (tp 标记, 匹配到的 GT 下标或 -1)。
+
+    每个 GT 只能被匹配一次 —— 这是 mAP 计算里最容易被忽略的一条：
+    同一个物体检出的第二个框算 FP，不是 TP。
+    """
+    order = np.argsort(-scores)
+    used = np.zeros(len(gt_boxes), dtype=bool)
+    tp = np.zeros(len(boxes), dtype=bool)
+    matched = -np.ones(len(boxes), dtype=int)
+    ious = box_iou(boxes, gt_boxes)
+    for i in order:
+        best, best_j = 0.0, -1
+        for j in range(len(gt_boxes)):
+            if used[j]:
+                continue
+            if ious[i, j] > best:
+                best, best_j = ious[i, j], j
+        if best >= iou_thresh and best_j >= 0:
+            tp[i] = True
+            used[best_j] = True
+            matched[i] = best_j
+    return tp, matched
+
+
+def average_precision(tp):
+    r"""全点插值 AP：$\mathrm{AP}=\sum_i (R_i-R_{i-1})\,P_i$。
+
+    tp 已经按分数降序排列。用「全点插值」而不是 11 点插值，
+    是因为后者在 recall 稀疏时会高估。
+    """
+    if len(tp) == 0:
+        return 0.0
+    tp_cum = np.cumsum(tp)
+    fp_cum = np.cumsum(~tp)
+    recalls = tp_cum / max(tp.sum(), 1)
+    precisions = tp_cum / (tp_cum + fp_cum)
+    # 让 precision 单调不增（右侧最大值），再对 recall 增量积分
+    for i in range(len(precisions) - 2, -1, -1):
+        precisions[i] = max(precisions[i], precisions[i + 1])
+    ap = 0.0
+    prev_r = 0.0
+    for r, p in zip(recalls, precisions):
+        ap += (r - prev_r) * p
+        prev_r = r
+    return float(ap)
+
+
+
+if __name__ == "__main__":
+    rng = np.random.default_rng(0)
+    gt, names = make_example()
+
+    # 三个尺度：细 -> 粗。sizes 是相对图像高度的比例
+    scales = [
+        ((24, 24), (0.10, 0.16), (0.5, 1.0, 2.0), "stride 4"),
+        ((12, 12), (0.22, 0.35), (1.0,), "stride 8"),
+        ((6, 6), (0.45,), (1.0,), "stride 16"),
+    ]
+
+    print("== 场景 ==")
+    for n, b in zip(names, gt):
+        print(f"  {n}: ({b[0]:.0f},{b[1]:.0f})-({b[2]:.0f},{b[3]:.0f})  "
+              f"{b[2] - b[0]:.0f}x{b[3] - b[1]:.0f}")
+
+    print("\n== 每个尺度单独看：能召回几个目标 ==")
+    for feat, sizes, ratios, tag in scales:
+        boxes, scores, _ = detect_multiscale(
+            [(feat, sizes, ratios)], gt, rng, global_nms=True
+        )
+        tp, matched = match_detections(boxes, scores, gt)
+        found = sorted({names[j] for j in matched if j >= 0})
+        print(f"  {tag:9s} 锚框 {int(np.prod(feat)) * len(sizes) * len(ratios):5d} 个，"
+              f"检出 {len(boxes):2d} 个框，命中 {len(found)}/4 -> {found}")
+
+    print("\n== 合并多尺度（先各自 NMS，再全局 NMS）==")
+    boxes, scores, per_scale = detect_multiscale([s[:3] for s in scales], gt, rng)
+    tp, matched = match_detections(boxes, scores, gt)
+    found = sorted({names[j] for j in matched if j >= 0})
+    precision = tp.sum() / max(len(tp), 1)
+    recall = len(found) / len(gt)
+    print(f"  各尺度贡献的框数 = {per_scale}，合并后 {len(boxes)} 个")
+    print(f"  命中 {len(found)}/4 -> {found}")
+    print(f"  precision = {precision:.3f}, recall = {recall:.3f}, AP = {average_precision(tp):.3f}")
+
+    print("\n== 不做全局 NMS 会怎样 ==")
+    raw_boxes, raw_scores, _ = detect_multiscale(
+        [s[:3] for s in scales], gt, rng, global_nms=False
+    )
+    print(f"  不做全局 NMS：{len(raw_boxes)} 个框；做全局 NMS：{len(boxes)} 个框")
+    print("  多出来的都是跨尺度的重复检测（同一个物体在 2~3 个尺度上都被激活）")
