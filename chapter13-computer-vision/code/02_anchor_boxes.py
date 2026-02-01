@@ -86,3 +86,48 @@ def assign_anchor_to_bbox(anchors, gt_boxes, iou_thresh=0.5):
     best_gt = ious.argmax(axis=1)
     labels = np.where(best_iou >= iou_thresh, best_gt, -1)
     return labels, best_iou
+
+
+def offset_boxes(anchors, assigned_gt):
+    r"""锚框 -> GT 的偏移量（SSD 的回归目标）。
+
+    $$t_x = \frac{g_x - a_x}{a_w},\quad t_y = \frac{g_y - a_y}{a_h},\quad
+      t_w = \log\frac{g_w}{a_w},\quad t_h = \log\frac{g_h}{a_h}.$$
+
+    为什么平移要除以 $a_w,a_h$：让偏移量与锚框大小无关，
+    大框和小框共用一套回归头。
+    为什么尺寸要对数：$g_w/a_w\in(0,+\infty)$，取对数后关于 1 对称，
+    把「缩小一倍」和「放大一倍」变成 $-0.69$ 和 $+0.69$。
+    """
+    a = box_corner_to_center(anchors)
+    g = box_corner_to_center(assigned_gt)
+    tx = (g[:, 0] - a[:, 0]) / a[:, 2]
+    ty = (g[:, 1] - a[:, 1]) / a[:, 3]
+    tw = np.log(g[:, 2] / a[:, 2])
+    th = np.log(g[:, 3] / a[:, 3])
+    return np.stack([tx, ty, tw, th], axis=-1)
+
+
+def offset_inverse(anchors, offsets):
+    r"""偏移量 -> 预测框（推理时的解码），是 ``offset_boxes`` 的逆运算。
+
+    $$\hat g_x = a_w t_x + a_x,\quad \hat g_w = a_w e^{t_w}.$$
+    """
+    a = box_corner_to_center(anchors)
+    gx = offsets[:, 0] * a[:, 2] + a[:, 0]
+    gy = offsets[:, 1] * a[:, 3] + a[:, 1]
+    gw = np.exp(offsets[:, 2]) * a[:, 2]
+    gh = np.exp(offsets[:, 3]) * a[:, 3]
+    return box_center_to_corner(np.stack([gx, gy, gw, gh], axis=-1))
+
+
+def box_corner_to_center(boxes):
+    """``(x1, y1, x2, y2)`` -> ``(cx, cy, w, h)``。"""
+    x1, y1, x2, y2 = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
+    return np.stack([(x1 + x2) / 2.0, (y1 + y2) / 2.0, x2 - x1, y2 - y1], axis=-1)
+
+
+def box_center_to_corner(boxes):
+    """``(cx, cy, w, h)`` -> ``(x1, y1, x2, y2)``。"""
+    cx, cy, w, h = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
+    return np.stack([cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0], axis=-1)
