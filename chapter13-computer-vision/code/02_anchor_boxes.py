@@ -131,3 +131,39 @@ def box_center_to_corner(boxes):
     """``(cx, cy, w, h)`` -> ``(x1, y1, x2, y2)``。"""
     cx, cy, w, h = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
     return np.stack([cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0], axis=-1)
+
+
+if __name__ == "__main__":
+    img_hw = (240, 320)                       # 非正方形，正好验证宽高比换算
+    sizes = (0.15, 0.3, 0.6)
+    ratios = (0.5, 1.0, 2.0)
+
+    anchors = multibox_prior((8, 8), sizes, ratios, img_hw)
+    k = len(sizes) + len(ratios) - 1
+    print(f"每个位置 k = {k}，锚框总数 = 64*{k} = {len(anchors)}")
+
+    # 抽中间那个中心的 k 个框看形状：ratio 的定义应该能对上 w/h
+    mid = (4 * 8 + 4) * k
+    one_center = anchors[mid : mid + k]
+    wh = one_center[:, 2:] - one_center[:, :2]
+    print("中心点 (i=4, j=4) 的 (w, h, w/h, area)：")
+    for (x1, y1, x2, y2), (w, h) in zip(one_center, wh):
+        print(f"  w={w:6.1f} h={h:6.1f} ratio={w / h:5.2f} area={w * h:8.1f}")
+
+    # 标注：两个 GT 框
+    gt = np.array([[40.0, 60.0, 160.0, 180.0], [180.0, 50.0, 300.0, 150.0]])
+    labels, best_iou = assign_anchor_to_bbox(anchors, gt, iou_thresh=0.4)
+    n_pos = int((labels >= 0).sum())
+    print(f"\n正样本 {n_pos} 个 / 负样本 {int((labels < 0).sum())} 个，"
+          f"正样本比例 {n_pos / len(anchors) * 100:.2f}%")
+    for gi in range(len(gt)):
+        print(f"  GT{gi} 分到 {int((labels == gi).sum())} 个锚框")
+
+    # 偏移量的往返一致性：这是回归头能不能用的前提
+    pos_idx = np.where(labels >= 0)[0]
+    assigned = gt[labels[pos_idx]]
+    offs = offset_boxes(anchors[pos_idx], assigned)
+    recovered = offset_inverse(anchors[pos_idx], offs)
+    print(f"\n偏移量往返最大误差 = {np.abs(recovered - assigned).max():.2e}")
+    print("前 3 个正样本的偏移量 (tx, ty, tw, th)：")
+    print(np.round(offs[:3], 4))
