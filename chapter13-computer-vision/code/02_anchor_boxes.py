@@ -48,15 +48,23 @@ def multibox_prior(feat_hw, sizes, ratios, img_hw, clip=True):
     grid_y, grid_x = np.meshgrid(center_y, center_x, indexing="ij")
     centers = np.stack([grid_x.reshape(-1), grid_y.reshape(-1)], axis=-1)  # (H*W, 2)
 
-    # 每个中心点 k 个框：(H*W, k, 4)
+    # 每个中心点 k 个框：centers 是 (H*W, 2)，offsets 是 (k, 4)，
+    # 两者形状对不上，所以按 x1/y1/x2/y2 四个分量分别相加再拼起来。
     offsets = np.stack([-w / 2, -h / 2, w / 2, h / 2], axis=-1)          # (k, 4)
-    boxes = (centers[:, None, :] + offsets[None, :, :]).reshape(-1, 4)
+    boxes = np.stack(
+        [
+            centers[:, None, 0:1] + offsets[None, :, 0],
+            centers[:, None, 1:2] + offsets[None, :, 1],
+            centers[:, None, 0:1] + offsets[None, :, 2],
+            centers[:, None, 1:2] + offsets[None, :, 3],
+        ],
+        axis=-1,
+    ).reshape(-1, 4)
 
     if clip:
         boxes[:, 0::2] = np.clip(boxes[:, 0::2], 0.0, img_w)
         boxes[:, 1::2] = np.clip(boxes[:, 1::2], 0.0, img_h)
     return boxes
-
 
 def box_iou(boxes1, boxes2):
     """成对 IoU，返回 ``(len(boxes1), len(boxes2))``。
@@ -86,7 +94,6 @@ def assign_anchor_to_bbox(anchors, gt_boxes, iou_thresh=0.5):
     best_gt = ious.argmax(axis=1)
     labels = np.where(best_iou >= iou_thresh, best_gt, -1)
     return labels, best_iou
-
 
 def offset_boxes(anchors, assigned_gt):
     r"""锚框 -> GT 的偏移量（SSD 的回归目标）。
@@ -131,7 +138,6 @@ def box_center_to_corner(boxes):
     """``(cx, cy, w, h)`` -> ``(x1, y1, x2, y2)``。"""
     cx, cy, w, h = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
     return np.stack([cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0], axis=-1)
-
 
 if __name__ == "__main__":
     img_hw = (240, 320)                       # 非正方形，正好验证宽高比换算
