@@ -79,3 +79,50 @@ def nms(boxes, scores, iou_thresh=0.5):
         ious = box_iou(boxes[i : i + 1], boxes[order[1:]])[0]
         order = order[1:][ious <= iou_thresh]
     return np.array(keep, dtype=int)
+
+
+def score_anchors(anchors, gt_boxes, rng, noise=0.01):
+    """模拟检测头：分数 = 与最近 GT 的 IoU + 小噪声。
+
+    真实检测器这一步是「分类 + 回归」，这里把它换成 IoU 是为了
+    把「尺度」这个变量单独隔离出来，不然分不清是尺度的问题还是训练的问题。
+    """
+    ious = box_iou(anchors, gt_boxes)          # (n_anchor, n_gt)
+    best = ious.max(axis=1)
+    scores = np.clip(best + rng.normal(0.0, noise, size=best.shape), 0.0, 1.0)
+    return scores, ious.argmax(axis=1)
+
+
+def detect_one_scale(feat_hw, sizes, ratios, gt_boxes, rng,
+                     score_thresh=0.5, nms_thresh=0.5):
+    """单尺度检测：生成锚框 -> 打分 -> 阈值 -> NMS。"""
+    anchors = make_anchors(feat_hw, sizes, ratios)
+    scores, _ = score_anchors(anchors, gt_boxes, rng)
+    idx = np.where(scores >= score_thresh)[0]
+    if idx.size == 0:
+        return np.zeros((0, 4)), np.zeros((0,))
+    boxes, sc = anchors[idx], scores[idx]
+    keep = nms(boxes, sc, nms_thresh)
+    return boxes[keep], sc[keep]
+
+
+def detect_multiscale(scales, gt_boxes, rng, score_thresh=0.5, nms_thresh=0.5,
+                      global_nms=True):
+    """多尺度检测：每个尺度单独 NMS，再合并（可选全局 NMS）。
+
+    返回 (合并后的框, 分数, 每个尺度贡献的框数)。
+    """
+    all_boxes, all_scores, per_scale = [], [], []
+    for feat_hw, sizes, ratios in scales:
+        b, s = detect_one_scale(feat_hw, sizes, ratios, gt_boxes, rng,
+                                score_thresh, nms_thresh)
+        per_scale.append(len(b))
+        if len(b):
+            all_boxes.append(b)
+            all_scores.append(s)
+    boxes = np.concatenate(all_boxes) if all_boxes else np.zeros((0, 4))
+    scores = np.concatenate(all_scores) if all_scores else np.zeros((0,))
+    if global_nms and len(boxes):
+        keep = nms(boxes, scores, nms_thresh)
+        boxes, scores = boxes[keep], scores[keep]
+    return boxes, scores, per_scale
