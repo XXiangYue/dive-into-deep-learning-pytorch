@@ -56,3 +56,33 @@ def multibox_prior(feat_hw, sizes, ratios, img_hw, clip=True):
         boxes[:, 0::2] = np.clip(boxes[:, 0::2], 0.0, img_w)
         boxes[:, 1::2] = np.clip(boxes[:, 1::2], 0.0, img_h)
     return boxes
+
+
+def box_iou(boxes1, boxes2):
+    """成对 IoU，返回 ``(len(boxes1), len(boxes2))``。
+
+    与 01 号文件同一份逻辑。这里重写一遍是为了让每个文件都能单跑，
+    真实项目里应该抽到公共模块。
+    """
+    lt = np.maximum(boxes1[:, None, :2], boxes2[None, :, :2])
+    rb = np.minimum(boxes1[:, None, 2:], boxes2[None, :, 2:])
+    wh = np.clip(rb - lt, 0.0, None)
+    inter = wh[..., 0] * wh[..., 1]
+    area1 = (boxes1[:, 2] - boxes1[:, 0]) * (boxes1[:, 3] - boxes1[:, 1])
+    area2 = (boxes2[:, 2] - boxes2[:, 0]) * (boxes2[:, 3] - boxes2[:, 1])
+    return inter / (area1[:, None] + area2[None, :] - inter + EPS)
+
+
+def assign_anchor_to_bbox(anchors, gt_boxes, iou_thresh=0.5):
+    r"""给每个锚框分配一个 GT（或背景 -1）。
+
+    规则：取与该锚框 IoU 最大的 GT，若最大 IoU 仍小于阈值 → 背景。
+    这里没有做「每个 GT 至少保留一个锚框」的兜底，
+    也没有做 SSD 里的「先按阈值分正负、再按比例采样」——
+    这两个都在后面的数据集构造里，不影响理解锚框本身。
+    """
+    ious = box_iou(anchors, gt_boxes)          # (n_anchor, n_gt)
+    best_iou = ious.max(axis=1)
+    best_gt = ious.argmax(axis=1)
+    labels = np.where(best_iou >= iou_thresh, best_gt, -1)
+    return labels, best_iou
