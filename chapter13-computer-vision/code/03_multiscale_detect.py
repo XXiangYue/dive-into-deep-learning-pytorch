@@ -33,3 +33,49 @@ def make_example():
     """返回 (gt_boxes, gt_names)。"""
     names = list(SCENE)
     return np.array([SCENE[n] for n in names], dtype=float), names
+
+
+def make_anchors(feat_hw, sizes, ratios, img_hw=IMG_HW):
+    r"""紧凑版锚框生成：双重循环，可读性优先。
+
+    和 02 号文件的向量化版本是同一套规则：$w=s\sqrt{r}$、$h=s/\sqrt{r}$、
+    中心落在像素中心。特征图小的时候循环完全够用（最多几千个框）。
+    """
+    H, W = img_hw
+    gh, gw = feat_hw
+    boxes = []
+    for i in range(gh):
+        cy = (i + 0.5) * H / gh
+        for j in range(gw):
+            cx = (j + 0.5) * W / gw
+            for s in sizes:
+                for r in ratios:
+                    w = s * math.sqrt(r) * H
+                    h = s / math.sqrt(r) * H
+                    boxes.append([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2])
+    return np.clip(np.array(boxes, dtype=float), 0.0, [W, H, W, H])
+
+
+def box_iou(boxes1, boxes2):
+    """成对 IoU。"""
+    lt = np.maximum(boxes1[:, None, :2], boxes2[None, :, :2])
+    rb = np.minimum(boxes1[:, None, 2:], boxes2[None, :, 2:])
+    wh = np.clip(rb - lt, 0.0, None)
+    inter = wh[..., 0] * wh[..., 1]
+    area1 = (boxes1[:, 2] - boxes1[:, 0]) * (boxes1[:, 3] - boxes1[:, 1])
+    area2 = (boxes2[:, 2] - boxes2[:, 0]) * (boxes2[:, 3] - boxes2[:, 1])
+    return inter / (area1[:, None] + area2[None, :] - inter + EPS)
+
+
+def nms(boxes, scores, iou_thresh=0.5):
+    """贪心 NMS，返回保留下标。"""
+    order = np.argsort(-scores)
+    keep = []
+    while order.size > 0:
+        i = int(order[0])
+        keep.append(i)
+        if order.size == 1:
+            break
+        ious = box_iou(boxes[i : i + 1], boxes[order[1:]])[0]
+        order = order[1:][ious <= iou_thresh]
+    return np.array(keep, dtype=int)
