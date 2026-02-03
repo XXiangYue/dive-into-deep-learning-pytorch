@@ -68,3 +68,41 @@ $$\text{similar words} \iff \text{similar contexts}.$$
 **踩坑**：`nn.Embedding` 的输入是 **long tensor**，我一开始传了 float，
 PyTorch 直接报 `Expected tensor for argument #1 'indices' to have scalar type Long`。
 这种类型错误在 NLP 代码里特别多（`input_ids`、`attention_mask`、`labels` 各有各的 dtype）。
+
+## 14.2 word2vec：skip-gram 与 CBOW
+
+两个任务，互为镜像：
+
+- **skip-gram**：给定中心词 $w_t$，预测窗口内的上下文 $w_{t+j}$，$|j|\le m$；
+- **CBOW**：给定上下文，预测中心词。
+
+skip-gram 的目标（用 softmax 写出来）：
+
+$$\mathcal{L} = -\sum_{t=1}^{T}\sum_{-m\le j\le m,\,j\ne0}
+\log p(w_{t+j}\mid w_t),\qquad
+p(o\mid c) = \frac{\exp(\mathbf{u}_o^\top\mathbf{v}_c)}{\sum_{w}\exp(\mathbf{u}_w^\top\mathbf{v}_c)}.$$
+
+**为什么要有两个词向量矩阵** $U$（上下文/输出）和 $V$（中心/输入）？
+因为同一个词在「预测者」和「被预测者」两个角色里的统计性质不同。
+论文里的解释是「一个词作为中心词和作为上下文词时的角色不同」，
+实践上的解释更简单：**两个矩阵让优化更容易，最后只取 $V$（有的实现取平均）**。
+
+**我的实现**：`W` 是中心词矩阵、`C` 是上下文矩阵，训练完只用 `W`
+（`code/01` 里 `train_sgns` 返回两个，注释写明只用 W）。
+
+**skip-gram vs CBOW 的取舍**：
+
+| | skip-gram | CBOW |
+|---|---|---|
+| 每个窗口产生的样本数 | $2m$ 个 | 1 个 |
+| 小语料/罕见词 | 更好（一个中心词配多个上下文） | 差 |
+| 训练速度 | 慢 | 快 |
+| 高频词 | 靠下采样缓解 | 天然被平滑 |
+
+**我为什么选 skip-gram 做实现**：它的梯度形式最简单（一次只更新一个中心词），
+而且在小语料上效果更好 —— 这正好符合我这份 640 句的合成语料。
+
+**踩坑**：窗口内的样本要不要考虑距离？第一版我没管，所有上下文一视同仁。
+后来发现 GloVe 用了 $1/d$ 加权，说明「隔得越远关系越弱」是个有用先验。
+skip-gram 里可以用「距离 $d$ 的采样概率 $\propto 1/d$」实现（word2vec 原文的做法），
+我没做，但记在这里。
