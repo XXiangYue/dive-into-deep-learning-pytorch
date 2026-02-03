@@ -40,3 +40,31 @@
 - 14.6：子词解决 OOV，BPE 是「高频字符对合并」。
 - 14.7：类比是向量算术，它对语料结构极其敏感，不是「推理」。
 - 14.8：BERT 的 MLM 和 skip-gram 都是「完形填空」，区别是 BERT 双向且上下文相关。
+
+## 14.1 词嵌入：从 one-hot 到查找表
+
+**one-hot 的两个致命问题**：
+
+1. 维度 = 词表大小 $V$，而权重矩阵的第一层就是 $V\times d$ 或 $V\times h$，
+   $V=10^5$ 时参数直接爆掉；
+2. 任意两个词的内积都是 0，距离都相等 —— 模型无法从「猫」的表示迁移到「狗」。
+
+**嵌入层其实就是一个查找表**：
+
+$$\mathbf{e}_w = E^\top \mathbf{1}_w,\qquad E\in\mathbb{R}^{V\times d}.$$
+
+它和 one-hot 乘一个大矩阵在数学上完全等价，
+但实现上只做「按下标取一行」，所以 $V$ 再大也不影响计算量（只影响显存）。
+
+**分布式假设**（这一章的地基）：
+
+$$\text{similar words} \iff \text{similar contexts}.$$
+
+**我为什么这么理解它在做降维**：$V\times d$ 的矩阵 $E$，
+其实是在说「用 $d$ 个隐维度重新描述 $V$ 个词」。
+这个矩阵不是人设计的，是从共现统计里学出来的。
+从矩阵分解角度看，word2vec / GloVe 都是在分解「词 × 上下文」的共现矩阵。
+
+**踩坑**：`nn.Embedding` 的输入是 **long tensor**，我一开始传了 float，
+PyTorch 直接报 `Expected tensor for argument #1 'indices' to have scalar type Long`。
+这种类型错误在 NLP 代码里特别多（`input_ids`、`attention_mask`、`labels` 各有各的 dtype）。
