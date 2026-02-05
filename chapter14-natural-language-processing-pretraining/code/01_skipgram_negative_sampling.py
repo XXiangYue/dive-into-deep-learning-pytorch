@@ -164,3 +164,64 @@ def train_sgns(pairs, vocab, dim=16, epochs=15, lr=0.05, n_neg=5, seed=0):
         if epoch % 5 == 0 or epoch == epochs - 1:
             print(f"  epoch {epoch:2d}  avg loss = {total / len(pairs):.4f}")
     return W, C
+
+
+def normalize(mat):
+    """按行做 L2 归一化，之后点积就是余弦相似度。"""
+    norm = np.linalg.norm(mat, axis=1, keepdims=True) + 1e-12
+    return mat / norm
+
+
+def nearest(word, vocab, Wn, topk=4):
+    """找余弦最近的词（跳过自己）。"""
+    idx = vocab.stoi[word]
+    sims = Wn @ Wn[idx]
+    order = np.argsort(-sims)
+    out = [vocab.itos[i] for i in order if i != idx][:topk]
+    return out, [float(sims[vocab.stoi[w]]) for w in out]
+
+
+def analogy(a, b, c, vocab, Wn, topk=1):
+    r"""$a-b+c\approx?$，返回 top-k 候选。
+
+    实现上就是向量算术 + 余弦检索；真正的 word2vec 会先把 $a,b,c$ 从候选里剔掉，
+    我这里用「跳过输入词」的简化版。
+    """
+    target = Wn[vocab.stoi[a]] - Wn[vocab.stoi[b]] + Wn[vocab.stoi[c]]
+    target /= np.linalg.norm(target) + 1e-12
+    sims = Wn @ target
+    skip = {vocab.stoi[a], vocab.stoi[b], vocab.stoi[c]}
+    order = [i for i in np.argsort(-sims) if i not in skip][:topk]
+    return [vocab.itos[i] for i in order], [float(sims[i]) for i in order]
+
+if __name__ == "__main__":
+    corpus = build_corpus(n_repeat=80)
+    vocab = Vocab(corpus)
+    pairs = make_pairs(corpus, vocab, window=2)
+    print(f"语料 {len(corpus)} 句，词表 {len(vocab)} 个词，训练对 {len(pairs)} 个")
+
+    print("\n== 训练 ==")
+    W, C = train_sgns(pairs, vocab, dim=16, epochs=15, lr=0.05, n_neg=5)
+    Wn = normalize(W)
+
+    print("\n== 最近邻（分布式假设的自检）==")
+    for w in ("king", "queen", "man", "woman"):
+        words, sims = nearest(w, vocab, Wn)
+        pairs_str = ", ".join(f"{x}({s:.2f})" for x, s in zip(words, sims))
+        print(f"  {w:8s} -> {pairs_str}")
+
+    print("\n== 词向量类比 ==")
+    cases = [
+        ("king", "man", "woman", "queen"),
+        ("queen", "woman", "man", "king"),
+        ("prince", "boy", "girl", "princess"),
+        ("king", "queen", "man", "woman"),
+    ]
+    hit = 0
+    for a, b, c, expect in cases:
+        got, sims = analogy(a, b, c, vocab, Wn)
+        ok = got[0] == expect
+        hit += int(ok)
+        print(f"  {a} - {b} + {c} = {got[0]} (期望 {expect}) "
+              f"cos={sims[0]:.3f} {'OK' if ok else 'MISS'}")
+    print(f"\n类比准确率 {hit}/{len(cases)}")
