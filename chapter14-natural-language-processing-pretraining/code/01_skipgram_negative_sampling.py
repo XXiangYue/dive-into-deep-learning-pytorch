@@ -53,3 +53,51 @@ def build_corpus(n_repeat=80, seed=0):
                     sentence = tpl.replace("{" + slot + "}", str(rng.choice(words)))
                     corpus.append(sentence.split())
     return corpus
+
+
+class Vocab:
+    """极简词表：词 -> 下标，外加词频（给负采样用）。"""
+
+    def __init__(self, corpus, min_freq=1):
+        counts = {}
+        for sent in corpus:
+            for w in sent:
+                counts[w] = counts.get(w, 0) + 1
+        # 按词频降序，保证下标稳定（不然每次跑出来的图都不一样）
+        words = [w for w, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+                 if c >= min_freq]
+        self.itos = words
+        self.stoi = {w: i for i, w in enumerate(words)}
+        freq = np.array([counts[w] for w in words], dtype=np.float64)
+        self.freq = freq / freq.sum()
+
+    def __len__(self):
+        return len(self.itos)
+
+
+def make_pairs(corpus, vocab, window=2):
+    """把语料展开成 (中心词, 上下文词) 对。
+
+    窗口是 2 意味着每个中心词和左右各 2 个词配对，
+    但**距离要记下来** —— GloVe 用它做加权，skip-gram 这里先不用。
+    """
+    pairs = []
+    for sent in corpus:
+        ids = [vocab.stoi[w] for w in sent]
+        for i, center in enumerate(ids):
+            lo, hi = max(0, i - window), min(len(ids), i + window + 1)
+            for j in range(lo, hi):
+                if j != i:
+                    pairs.append((center, ids[j], abs(i - j)))
+    return np.array(pairs, dtype=np.int64)
+
+
+def negative_distribution(vocab, power=0.75):
+    r"""负采样分布 $p(w)\propto f(w)^{3/4}$。
+
+    指数 3/4 让高频词被抽到的概率下降、低频词上升。
+    没有归一化也没关系，``np.random.choice`` 的 p 参数会自动归一化，
+    但显式归一化更好读。
+    """
+    p = vocab.freq ** power
+    return p / p.sum()
