@@ -101,3 +101,66 @@ def negative_distribution(vocab, power=0.75):
     """
     p = vocab.freq ** power
     return p / p.sum()
+
+
+def sigmoid(x):
+    r"""数值稳定的 sigmoid：$\sigma(x)=1/(1+e^{-x})$，标量和数组都吃。
+
+    直接用 ``1/(1+exp(-x))`` 在 $x=-800$ 时会 overflow 报警，
+    而且 ``exp(800)`` 直接是 inf。这里按符号分两支，两支都只用 ``exp(-|x|)``，
+    永远不会溢出。
+    """
+    out = np.empty_like(x)
+    pos = x >= 0
+    out[pos] = 1.0 / (1.0 + np.exp(-x[pos]))
+    ex = np.exp(x[~pos])
+    out[~pos] = ex / (1.0 + ex)
+    return out
+
+
+def train_sgns(pairs, vocab, dim=16, epochs=15, lr=0.05, n_neg=5, seed=0):
+    r"""skip-gram + 负采样，手写 SGD。
+
+    对每个 (中心 $c$, 上下文 $o$) 对，损失是
+
+    $$-\log\sigma(\mathbf{w}_c^\top\mathbf{v}_o)
+      -\sum_{k=1}^{K}\log\sigma(-\mathbf{w}_c^\top\mathbf{v}_{k}),$$
+
+    $k$ 按 $f(w)^{3/4}$ 抽。梯度：
+
+    $$\frac{\partial L}{\partial \mathbf{w}_c}
+      = (\sigma(\mathbf{w}_c^\top\mathbf{v}_o)-1)\mathbf{v}_o
+      + \sum_k \sigma(\mathbf{w}_c^\top\mathbf{v}_k)\mathbf{v}_k.$$
+    """
+    rng = np.random.default_rng(seed)
+    V = len(vocab)
+    W = (rng.random((V, dim)) - 0.5) / dim        # 中心词向量
+    C = np.zeros((V, dim))                        # 上下文词向量
+    neg_p = negative_distribution(vocab)
+
+    for epoch in range(epochs):
+        order = rng.permutation(len(pairs))
+        total = 0.0
+        for idx in order:
+            center, context, _ = pairs[idx]
+            negs = rng.choice(V, size=n_neg, p=neg_p)
+
+            # 正样本：标签 1；负样本：标签 0
+            v_o = C[context]
+            v_n = C[negs]
+            s_pos = float(W[center] @ v_o)
+            s_neg = W[center] @ v_n.T             # (n_neg,)
+
+            # log-sigmoid 的稳定写法：softplus(-x)
+            total += np.logaddexp(0.0, -s_pos) + np.logaddexp(0.0, s_neg).sum()
+
+            g_pos = sigmoid(s_pos) - 1.0          # dL/d(score), 正样本
+            g_neg = sigmoid(s_neg)                # 负样本
+            grad_w = g_pos * v_o + g_neg @ v_n
+            # 先算 w 的梯度再更新 C，避免用更新后的 W 算 C 的梯度
+            C[context] -= lr * g_pos * W[center]
+            np.add.at(C, negs, -(lr * g_neg)[:, None] * W[center][None, :])
+            W[center] -= lr * grad_w
+        if epoch % 5 == 0 or epoch == epochs - 1:
+            print(f"  epoch {epoch:2d}  avg loss = {total / len(pairs):.4f}")
+    return W, C
