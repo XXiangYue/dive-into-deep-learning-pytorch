@@ -105,3 +105,80 @@ def hs_nll(h, word, paths, row, U):
         z = direction * float(h @ U[row[id(node)]])
         total += float(np.logaddexp(0.0, -z))
     return total
+
+
+def grad_fd(f, x, eps=1e-6):
+    """中心差分梯度，用来检验解析梯度有没有写错。"""
+    g = np.zeros_like(x)
+    for i in range(len(x)):
+        old = x[i]
+        x[i] = old + eps
+        fp = f(x)
+        x[i] = old - eps
+        fm = f(x)
+        x[i] = old
+        g[i] = (fp - fm) / (2 * eps)
+    return g
+
+
+def hs_grad(h, word, paths, row, U):
+    r"""解析梯度 $\partial(-\log p)/\partial h$。
+
+    对路径上每个节点：$-\log\sigma(dz)$ 对 $z$ 的导数是 $-\sigma(-dz)$，
+    再乘 $d$ 和 $\mathbf{u}_n$ 就得到对 $\mathbf{h}$ 的贡献。
+    """
+    g = np.zeros_like(h)
+    for node, direction in paths[word]:
+        u = U[row[id(node)]]
+        z = direction * float(h @ u)
+        # -sigma(-dz) * d * u
+        sig_neg = 1.0 / (1.0 + np.exp(z)) if z <= 0 else np.exp(-z) / (1.0 + np.exp(-z))
+        g += -sig_neg * direction * u
+    return g
+
+
+if __name__ == "__main__":
+    words = ["the", "of", "and", "king", "queen", "man", "woman", "throne", "crown", "land"]
+    freqs = [5000, 3200, 1800, 420, 380, 300, 260, 90, 70, 50]
+
+    root, paths = build_huffman_tree(freqs, words)
+    row, n_inner = assign_param_rows(paths)
+    print(f"词表 {len(words)} 个词，内部节点 {n_inner} 个（= V-1，二叉树的性质）")
+
+    lens = {w: len(p) for w, p in paths.items()}
+    print("\n== 每个词的路径长度 ==")
+    for w in words:
+        print(f"  {w:8s} freq={dict(zip(words, freqs))[w]:5d}  路径长度={lens[w]}")
+    print(f"  平均路径长度 {np.mean(list(lens.values())):.2f}，"
+          f"最长 {max(lens.values())}（$\\lceil\\log_2 V\\rceil$ = {int(np.ceil(np.log2(len(words))))}）")
+
+    rng = np.random.default_rng(0)
+    dim = 8
+    h = rng.normal(0, 0.5, dim)
+    U = rng.normal(0, 0.5, (n_inner, dim))
+
+    probs = hs_probs(h, paths, row, U)
+    total = sum(probs.values())
+    print(f"\n== 概率归一化自检 ==\n  sum_w p(w|h) = {total:.15f}（必须是 1）")
+
+    print("\n== 和全 softmax 的对比 ==")
+    V_out = rng.normal(0, 0.5, (len(words), dim))
+    logits = V_out @ h
+    full = np.exp(logits - logits.max())
+    full /= full.sum()
+    print(f"  全 softmax 每个词要算 {len(words)} 次点积，层次 softmax 平均 "
+          f"{np.mean(list(lens.values())):.2f} 次")
+    print(f"  参数：全 softmax {len(words) * dim} 个，层次 softmax {n_inner * dim} 个")
+
+    print("\n== 梯度检查（中心差分）==")
+    word = "king"
+    f = lambda v: hs_nll(v, word, paths, row, U)
+    g_ana = hs_grad(h, word, paths, row, U)
+    g_num = grad_fd(f, h.copy())
+    print(f"  解析梯度 = {np.round(g_ana, 6)}")
+    print(f"  数值梯度 = {np.round(g_num, 6)}")
+    print(f"  最大绝对误差 = {np.abs(g_ana - g_num).max():.2e}")
+
+    print("\n== 高频词路径更短 ==")
+    print(f"  the (freq 5000) 路径 {lens['the']} 步，land (freq 50) 路径 {lens['land']} 步")
+    print("  这就是 Huffman 树的意义：常见词少算，罕见词多算")
