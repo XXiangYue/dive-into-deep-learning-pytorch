@@ -44,3 +44,82 @@ return out if out.ndim else float(out)
 $x=\pm800$ 都不会 overflow。已经在 replace 里改掉。
 
 教训：写「为了稳定性」的数值代码时，边界条件（0 维、标量）比数值本身更容易出错。
+
+## 实验 2：层次 softmax（`code/02`）
+
+词表 10 个词，词频从 5000 到 50，用 Huffman 树建结构：
+
+```
+词表 10 个词，内部节点 9 个（= V-1，二叉树的性质）
+
+the      freq= 5000  路径长度=1
+of       freq= 3200  路径长度=2
+and      freq= 1800  路径长度=3
+king     freq=  420  路径长度=5
+queen    freq=  380  路径长度=5
+man      freq=  300  路径长度=5
+woman    freq=  260  路径长度=6
+throne   freq=   90  路径长度=7
+crown    freq=   70  路径长度=8
+land     freq=   50  路径长度=8
+平均路径长度 5.00，最长 8（ceil(log2 10) = 4）
+
+sum_w p(w|h) = 1.000000000000000      <- 归一化自检
+全 softmax 每个词要算 10 次点积，层次 softmax 平均 5.00 次
+参数：全 softmax 80 个，层次 softmax 72 个
+解析梯度 vs 数值梯度 最大绝对误差 = 3.98e-10
+```
+
+三点观察：
+
+1. **归一化自检过了**，$10^{-15}$ 量级。这是层次 softmax 最强的正确性证据 ——
+   只要树是二叉树、每个节点用的是互补的 $\sigma$ 和 $1-\sigma$，和必然是 1。
+2. **最长路径 8 > $\lceil\log_2 10\rceil=4$**。Huffman 树按词频建，
+   词频高度倾斜时树会很歪，所以「$O(\log V)$」只是平均意义下的。
+3. **梯度差分误差 $3.98\times10^{-10}$**，说明 $\partial(-\log p)/\partial h$
+   的解析式写对了。这个检查很便宜，建议每写一个手推梯度就跑一次。
+
+顺带一提：$V=10$ 时层次 softmax 的参数（72）反而比全 softmax（80）少得不多，
+因为 $V-1 \approx V$。它的优势要到 $V=10^5$ 才明显（$10^5$ vs $10^5$ 个参数其实一样，
+省的是**计算**：$\log_2 10^5\approx17$ 次点积 vs $10^5$ 次）。
+
+## 实验 3：GloVe（`code/03`）
+
+```
+原始语料 640 句，5920 个 token，词表 28
+token 5920 -> 4036（保留 68.2%）
+the      f=0.1622  丢弃概率 0.649
+a        f=0.0541  丢弃概率 0.392
+共现矩阵 形状 (28, 28)，非零元 395 个（50.4% 的位置非零）
+X[king, throne] = 11.333
+X[king, farm]   = 0.000
+
+训练：epoch 0 loss=3662.36 -> 100: 20.95 -> 300: 5.52 -> 599: 2.7423
+king  -> prince(0.98), man(0.97), princess(0.97), woman(0.96)
+queen -> king(0.96), prince(0.95), princess(0.92), boy(0.92)
+平均成对余弦 = 0.606
+
+类比（原始向量）：2/4
+  king - man + woman = boy       (期望 queen)    cos=0.963 MISS
+  queen - woman + man = king     (期望 king)     cos=0.949 OK
+  prince - boy + girl = he       (期望 princess) cos=0.972 MISS
+  king - queen + man = woman     (期望 woman)    cos=0.959 OK
+类比（去均值后）：3/4
+  king - man + woman = queen     ... OK
+  queen - woman + man = king     ... OK
+  prince - boy + girl = a        ... MISS
+  king - queen + man = woman     ... OK
+```
+
+四件事：
+
+1. **下采样保留了 68.2%**。`the` 的丢弃概率 0.649，`a` 是 0.392 ——
+   高频词被砍得最狠，正是我想要的。
+2. **共现矩阵 50.4% 非零**。这份语料里几乎所有词都在同一个窗口里出现过，
+   所以矩阵很稠密，这本身就说明语料太小、区分度不够。
+3. **训练过久反而更差**。我在扫参时试过 800 epoch，loss 降到 0.16，
+   类比准确率却是 0/4。原因是 GloVe 只约束内积、不约束模长，
+   loss→0 时向量尺度可以任意膨胀，余弦被压平。
+   所以这里 600 epoch（loss 2.74）是**故意不训到底**的。
+4. **去均值 +1/4**。这组向量什么都没改，只是减了均值，准确率从 2/4 到 3/4。
+   平均成对余弦 0.606 说明「塌缩」确实存在，去均值就是在拆掉那个共同方向。
