@@ -159,3 +159,75 @@ def analogy(a, b, c, vocab, Wn, topk=1):
     skip = {vocab.stoi[a], vocab.stoi[b], vocab.stoi[c]}
     order = [i for i in np.argsort(-sims) if i not in skip][:topk]
     return [vocab.itos[i] for i in order], [float(sims[i]) for i in order]
+
+
+def evaluate_analogies(vocab, Wn, cases):
+    """跑一遍类比，返回 (命中数, 每个 case 的输出行)。"""
+    hits, lines = 0, []
+    for a, b, c, expect in cases:
+        got, sims = analogy(a, b, c, vocab, Wn)
+        ok = got[0] == expect
+        hits += int(ok)
+        lines.append(
+            f"  {a} - {b} + {c} = {got[0]:9s} (期望 {expect:9s}) "
+            f"cos={sims[0]:.3f} {'OK' if ok else 'MISS'}"
+        )
+    return hits, lines
+
+
+def mean_pairwise_cosine(Wn):
+    """平均成对余弦。接近 1 说明所有词向量塌到同一个方向（各向异性）。"""
+    sim = Wn @ Wn.T
+    n = len(Wn)
+    return float((sim.sum() - n) / (n * (n - 1)))
+
+
+if __name__ == "__main__":
+    corpus = build_corpus()
+    vocab = Vocab(corpus)
+    print(f"原始语料 {len(corpus)} 句，{sum(len(s) for s in corpus)} 个 token，词表 {len(vocab)}")
+
+    kept, p_drop, (n_before, n_after) = subsample(corpus, vocab, t=0.02)
+    print("\n== 高频词下采样 ==")
+    print(f"  token {n_before} -> {n_after}（保留 {n_after / n_before * 100:.1f}%）")
+    for i in np.argsort(-vocab.freq)[:5]:
+        print(f"  {vocab.itos[i]:8s} f={vocab.freq[i]:.4f}  丢弃概率 {p_drop[i]:.3f}")
+
+    X = build_cooccurrence(kept, vocab, window=3)
+    print("\n== 共现矩阵 ==")
+    print(f"  形状 {X.shape}，非零元 {int((X > 0).sum())} 个"
+          f"（{100 * (X > 0).mean():.1f}% 的位置非零，说明这份语料几乎是全连接的）")
+    print(f"  X[king, throne] = {X[vocab.stoi['king'], vocab.stoi['throne']]:.3f}")
+    print(f"  X[king, farm]   = {X[vocab.stoi['king'], vocab.stoi['farm']]:.3f}")
+
+    print("\n== 训练 GloVe（dim=24, window=3, 600 epoch, Adagrad）==")
+    E, loss = train_glove(X, dim=24, epochs=600, lr=0.05, x_max=10.0)
+    Wn_raw = normalize(E)
+    Wn_cent = normalize(E - E.mean(axis=0, keepdims=True))
+
+    print("\n== 最近邻（原始向量）==")
+    for w in ("king", "queen", "boy"):
+        sims = Wn_raw @ Wn_raw[vocab.stoi[w]]
+        order = [i for i in np.argsort(-sims) if i != vocab.stoi[w]][:4]
+        print(f"  {w:8s} -> " + ", ".join(f"{vocab.itos[i]}({sims[i]:.2f})" for i in order))
+
+    print(f"\n平均成对余弦 = {mean_pairwise_cosine(Wn_raw):.3f}"
+          f"（越接近 1 越『塌』，这是小语料 + 过参数化的典型症状）")
+
+    cases = [
+        ("king", "man", "woman", "queen"),
+        ("queen", "woman", "man", "king"),
+        ("prince", "boy", "girl", "princess"),
+        ("king", "queen", "man", "woman"),
+    ]
+    print("\n== 词向量类比：原始 vs 去均值 ==")
+    hit_raw, lines_raw = evaluate_analogies(vocab, Wn_raw, cases)
+    hit_cent, lines_cent = evaluate_analogies(vocab, Wn_cent, cases)
+    print("原始向量：")
+    for line in lines_raw:
+        print(line)
+    print("去均值后：")
+    for line in lines_cent:
+        print(line)
+    print(f"\n类比准确率：原始 {hit_raw}/{len(cases)}，去均值 {hit_cent}/{len(cases)}，"
+          f"最终加权损失 {loss:.4f}")
