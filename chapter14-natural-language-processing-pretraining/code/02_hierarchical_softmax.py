@@ -66,3 +66,42 @@ def build_huffman_tree(freqs, words):
 
     dfs(root, [])
     return root, paths
+
+
+def assign_param_rows(paths):
+    """给每个内部节点分配一个参数行号，返回 (节点->行号, 内部节点数)。"""
+    row = {}
+    for path in paths.values():
+        for node, _ in path:
+            if id(node) not in row:
+                row[id(node)] = len(row)
+    return row, len(row)
+
+
+def hs_probs(h, paths, row, U):
+    r"""算所有词的概率 $p(w\mid h)$，返回 {词: 概率}。
+
+    这是一个**正确的**概率分布（和为 1），因为每个内部节点的两次分叉
+    用的是互补的 $\sigma$ 和 $1-\sigma$。
+    """
+    out = {}
+    for word, path in paths.items():
+        p = 1.0
+        for node, direction in path:
+            z = direction * float(h @ U[row[id(node)]])
+            p *= 1.0 / (1.0 + np.exp(-z)) if z >= 0 else np.exp(z) / (1.0 + np.exp(z))
+        out[word] = p
+    return out
+
+
+def hs_nll(h, word, paths, row, U):
+    r"""$-\log p(w\mid h)$，用 log-sigmoid 的稳定写法 ``softplus``。
+
+    $-\log\sigma(z) = \log(1+e^{-z})$，直接对 $z$ 用 ``np.logaddexp(0, -z)``，
+    不用先算 $\sigma$ 再取对数（那样在 $z$ 很负时会 log(0)）。
+    """
+    total = 0.0
+    for node, direction in paths[word]:
+        z = direction * float(h @ U[row[id(node)]])
+        total += float(np.logaddexp(0.0, -z))
+    return total
