@@ -123,3 +123,43 @@ queen -> king(0.96), prince(0.95), princess(0.92), boy(0.92)
    所以这里 600 epoch（loss 2.74）是**故意不训到底**的。
 4. **去均值 +1/4**。这组向量什么都没改，只是减了均值，准确率从 2/4 到 3/4。
    平均成对余弦 0.606 说明「塌缩」确实存在，去均值就是在拆掉那个共同方向。
+
+## 实验 4：修好之后重跑 skip-gram（`code/01`）
+
+```
+语料 640 句，词表 28 个词，训练对 19840 个
+  epoch  0  avg loss = 2.2277
+  epoch  5  avg loss = 1.8978
+  epoch 10  avg loss = 1.8999
+  epoch 14  avg loss = 1.9056
+
+king     -> prince(0.99), boy(0.73), man(0.71), princess(0.69)
+queen    -> princess(0.98), woman(0.68), girl(0.67), king(0.63)
+man      -> boy(0.98), king(0.71), prince(0.70), girl(0.68)
+woman    -> girl(0.96), queen(0.68), princess(0.66), boy(0.65)
+
+king - man + woman = queen    (期望 queen)    cos=0.982 OK
+queen - woman + man = king    (期望 king)     cos=0.983 OK
+prince - boy + girl = princess(期望 princess) cos=0.988 OK
+king - queen + man = boy      (期望 woman)    cos=0.858 MISS
+类比准确率 3/4
+```
+
+几个值得记的点：
+
+1. **最近邻的结构是对的**：king 的最近邻是 prince（同为男性+王室），
+   queen 的最近邻是 princess（女性+王室），man 的最近邻是 boy，woman 的最近邻是 girl。
+   这说明 2×2 格子确实被学出来了。
+2. **loss 从 2.23 降到 1.90 就基本停了**。$K=5$ 个负采样时，
+   理论下界大约是 $\log(1+V/K)\approx\log(6.6)\approx1.89$ ——
+   和实测的 1.8978 几乎一样。所以「loss 不再降」不是训不动，是**到理论下界了**。
+   这个数字让我对负采样的目标函数有了实感。
+3. **失败的那一条暴露了语料的局限**：`king - queen + man = boy`。
+   king 和 queen 的差是「性别」，man 加上去应该得到 woman，
+   但 man 的最近邻是 boy，减法把「身份」的差异也一起带过去了。
+   这不是实现错误，是这份语料里 `boy` 和 `man` 的上下文几乎完全一样
+   （都是 male+common），模型没有理由把它们区分开。
+4. **skip-gram 3/4 vs GloVe 去均值后 3/4**，两者打平。
+   但 skip-gram 的原始向量就能到 3/4，GloVe 需要后处理才行 ——
+   我的猜测是负采样的「排斥项」对向量有去相关的作用，天然缓解各向异性。
+   这只是猜测，没有做实验验证（记在习题的「没做出来」里）。
