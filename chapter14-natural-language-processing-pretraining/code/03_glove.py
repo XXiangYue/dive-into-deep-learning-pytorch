@@ -65,3 +65,42 @@ class Vocab:
 
     def __len__(self):
         return len(self.itos)
+
+
+def subsample(corpus, vocab, t=0.02, seed=0):
+    r"""高频词下采样：以概率 $p_{\text{drop}}(w)=1-\sqrt{t/f(w)}$ 丢掉一个词。
+
+    $f(w)$ 是词频、$t$ 是阈值。词频越高越容易被丢，
+    "the" 这种词的 $f\approx0.15$，$t=10^{-3}$ 时会被丢掉 92%。
+
+    **$t$ 必须按语料规模调**。word2vec 的论文用 $t=10^{-3}$ 是因为语料有几十亿词；
+    我这份语料一共几千个词，$t=10^{-3}$ 会把 83% 的词都丢掉，只能调大到 0.02。
+    这也是「论文超参不能照抄」的一个具体例子。
+    """
+    rng = np.random.default_rng(seed)
+    p_drop = np.clip(1.0 - np.sqrt(t / np.maximum(vocab.freq, 1e-12)), 0.0, 1.0)
+    kept, n_before, n_after = [], 0, 0
+    for sent in corpus:
+        new = [w for w in sent if rng.random() > p_drop[vocab.stoi[w]]]
+        n_before += len(sent)
+        n_after += len(new)
+        if len(new) >= 2:
+            kept.append(new)
+    return kept, p_drop, (n_before, n_after)
+
+
+def build_cooccurrence(corpus, vocab, window=2):
+    r"""共现矩阵 $X_{ij}=\sum 1/|i-j|$：距离越近权重越大。
+
+    用 $1/d$ 而不是 +1，是因为「相邻」比「隔一个词」更能说明语义关系。
+    GloVe 论文用的是同样的衰减。
+    """
+    V = len(vocab)
+    X = np.zeros((V, V), dtype=np.float64)
+    for sent in corpus:
+        ids = [vocab.stoi[w] for w in sent]
+        for i, c in enumerate(ids):
+            for j in range(max(0, i - window), min(len(ids), i + window + 1)):
+                if j != i:
+                    X[c, ids[j]] += 1.0 / abs(i - j)
+    return X
