@@ -54,7 +54,6 @@ def build_corpus(n_repeat=80, seed=0):
                     corpus.append(sentence.split())
     return corpus
 
-
 class Vocab:
     """极简词表：词 -> 下标，外加词频（给负采样用）。"""
 
@@ -102,7 +101,6 @@ def negative_distribution(vocab, power=0.75):
     p = vocab.freq ** power
     return p / p.sum()
 
-
 def sigmoid(x):
     r"""数值稳定的 sigmoid：$\sigma(x)=1/(1+e^{-x})$，标量和数组都吃。
 
@@ -110,12 +108,10 @@ def sigmoid(x):
     而且 ``exp(800)`` 直接是 inf。这里按符号分两支，两支都只用 ``exp(-|x|)``，
     永远不会溢出。
     """
-    out = np.empty_like(x)
-    pos = x >= 0
-    out[pos] = 1.0 / (1.0 + np.exp(-x[pos]))
-    ex = np.exp(x[~pos])
-    out[~pos] = ex / (1.0 + ex)
-    return out
+    x = np.asarray(x, dtype=np.float64)
+    e = np.exp(-np.abs(x))
+    out = np.where(x >= 0, 1.0 / (1.0 + e), e / (1.0 + e))
+    return out if out.ndim else float(out)
 
 
 def train_sgns(pairs, vocab, dim=16, epochs=15, lr=0.05, n_neg=5, seed=0):
@@ -164,7 +160,6 @@ def train_sgns(pairs, vocab, dim=16, epochs=15, lr=0.05, n_neg=5, seed=0):
         if epoch % 5 == 0 or epoch == epochs - 1:
             print(f"  epoch {epoch:2d}  avg loss = {total / len(pairs):.4f}")
     return W, C
-
 
 def normalize(mat):
     """按行做 L2 归一化，之后点积就是余弦相似度。"""
