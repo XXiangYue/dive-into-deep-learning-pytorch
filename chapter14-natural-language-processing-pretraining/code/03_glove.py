@@ -104,3 +104,58 @@ def build_cooccurrence(corpus, vocab, window=2):
                 if j != i:
                     X[c, ids[j]] += 1.0 / abs(i - j)
     return X
+
+
+def train_glove(X, dim=16, epochs=300, lr=0.05, x_max=10.0, alpha=0.75, seed=0):
+    r"""全批量 Adagrad 训练 GloVe。词表只有几十个，$V\times V$ 的矩阵一次就能算完。
+
+    返回 (W + Wt, 最终加权损失)。论文建议把两个词向量相加作为最终表示 ——
+    因为 $X_{ij}$ 对 $(i,j)$ 和 $(j,i)$ 都统计了，$W$ 和 $\tilde W$ 的角色近似对称。
+    """
+    V = X.shape[0]
+    rng = np.random.default_rng(seed)
+    W = (rng.random((V, dim)) - 0.5) / dim
+    Wt = (rng.random((V, dim)) - 0.5) / dim
+    b = np.zeros(V)
+    bt = np.zeros(V)
+
+    mask = X > 0
+    logX = np.where(mask, np.log(np.maximum(X, 1e-12)), 0.0)
+    weight = np.where(mask, np.minimum(1.0, (X / x_max) ** alpha), 0.0)
+
+    # Adagrad 的状态（见第 11 章：梯度量级差别大时它最省心）
+    accs = [np.zeros_like(p) for p in (W, Wt, b, bt)]
+    eps = 1e-8
+
+    def step(param, grad, acc):
+        acc += grad * grad
+        param -= lr * grad / (np.sqrt(acc) + eps)
+
+    loss = float("nan")
+    for epoch in range(epochs):
+        diff = W @ Wt.T + b[:, None] + bt[None, :] - logX
+        diff = np.where(mask, diff, 0.0)
+        loss = float((weight * diff ** 2).sum())
+        g = 2.0 * weight * diff
+        step(W, g @ Wt, accs[0])
+        step(Wt, g.T @ W, accs[1])
+        step(b, g.sum(axis=1), accs[2])
+        step(bt, g.sum(axis=0), accs[3])
+        if epoch % 100 == 0 or epoch == epochs - 1:
+            print(f"  epoch {epoch:3d}  loss = {loss:.4f}")
+    return W + Wt, loss
+
+
+def normalize(mat):
+    """行 L2 归一化，之后点积就是余弦。"""
+    return mat / (np.linalg.norm(mat, axis=1, keepdims=True) + 1e-12)
+
+
+def analogy(a, b, c, vocab, Wn, topk=1):
+    r"""$a-b+c\approx?$。返回 (top-k 词, 对应余弦)。"""
+    target = Wn[vocab.stoi[a]] - Wn[vocab.stoi[b]] + Wn[vocab.stoi[c]]
+    target /= np.linalg.norm(target) + 1e-12
+    sims = Wn @ target
+    skip = {vocab.stoi[a], vocab.stoi[b], vocab.stoi[c]}
+    order = [i for i in np.argsort(-sims) if i not in skip][:topk]
+    return [vocab.itos[i] for i in order], [float(sims[i]) for i in order]
