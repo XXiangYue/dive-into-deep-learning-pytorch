@@ -62,3 +62,56 @@ def make_corpus(n_samples=1200, seed=0):
             tokens.insert(int(rng.integers(len(tokens) + 1)), str(rng.choice(FILLERS)))
         data.append((tokens, label))
     return data
+
+
+class Vocab:
+    r"""词表：``<pad>=0``、``<unk>=1``，其余按词频降序。
+
+    为什么 ``<pad>`` 必须是 0：后面 ``nn.Embedding(padding_idx=0)`` 会把 0 号向量
+    固定为零向量，mask 也是按 ``ids != 0`` 算的。换个值也能跑，但所有框架的
+    默认约定都是 0，不要自找麻烦。
+
+    为什么 ``<unk>`` 必须有：测试集里必然出现训练集没见过的词，
+    直接丢弃会让「句子长度」变成另一个变量，混进实验结论里。
+    """
+
+    def __init__(self, token_lists, min_freq=1):
+        counts = {}
+        for tokens in token_lists:
+            for t in tokens:
+                counts[t] = counts.get(t, 0) + 1
+        words = [w for w, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+                 if c >= min_freq]
+        self.itos = ["<pad>", "<unk>"] + words
+        self.stoi = {w: i for i, w in enumerate(self.itos)}
+
+    def __len__(self):
+        return len(self.itos)
+
+    def encode(self, tokens):
+        """词 -> 下标，未见过的词给 ``<unk>``。"""
+        return [self.stoi.get(t, UNK) for t in tokens]
+
+
+def split_dataset(data, ratios=(0.7, 0.15, 0.15), seed=0):
+    r"""按比例切分，并做**分层抽样**（保持正负比例一致）。
+
+    顺序很重要：**先切分，再用训练集建词表**。
+    我第一版先建词表再切分，测试集里 100% 的词都在词表里，
+    报出来的 OOV 率是 0，看着很漂亮，其实是泄漏。
+    """
+    rng = np.random.default_rng(seed)
+    by_label = {0: [], 1: []}
+    for item in data:
+        by_label[item[1]].append(item)
+    train, val, test = [], [], []
+    for label, items in by_label.items():
+        idx = rng.permutation(len(items))
+        n = len(items)
+        n_tr = int(n * ratios[0])
+        n_va = int(n * ratios[1])
+        train += [items[i] for i in idx[:n_tr]]
+        val += [items[i] for i in idx[n_tr:n_tr + n_va]]
+        test += [items[i] for i in idx[n_tr + n_va:]]
+    rng.shuffle(train)
+    return train, val, test
