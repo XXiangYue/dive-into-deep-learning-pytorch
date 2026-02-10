@@ -180,3 +180,127 @@ def softmax_xent(logits, labels):
     g[np.arange(n), labels] -= 1.0
     g /= n
     return loss, g
+
+
+def backward(params, cache_bundle, g_logits, bigram=False, pool="mean"):
+    r"""反向传播，返回与 ``params`` 同结构的梯度字典。
+
+    三个容易写错的地方：
+
+    1. **``np.add.at`` 而不是 ``+=``**。同一个词在一个 batch 里出现很多次
+       （"the" 几乎每句都有），``dE[ids] += demb`` 会静默丢掉重复下标的更新，
+       表现为「loss 在降但 acc 不动」。
+    2. **池化的分母必须和前向一致**（有效长度），否则梯度尺度和前向不匹配。
+    3. **max 池化只把梯度回传给 argmax 那个位置**，其余位置是 0。
+       用 ``put_along_axis`` 一行就能写，手写循环容易错位。
+    """
+    u, cache = cache_bundle
+    grads = {
+        "W": u.T @ g_logits,
+        "b": g_logits.sum(axis=0),
+    }
+    du = g_logits @ params["W"].T
+    d = params["E"].shape[1]
+
+    if not bigram:
+        ids, mask, emb, _ = cache
+        length = np.maximum(mask.sum(axis=1, keepdims=True), 1.0)
+        demb = mask[:, :, None] * du[:, None, :] / length[:, None, :]
+    else:
+        ids, mask, emb, z, m2, idx = cache
+        if pool == "mean":
+            length2 = np.maximum(m2.sum(axis=1, keepdims=True), 1.0)
+            dh = m2[:, :, None] * du[:, None, :] / length2[:, None, :]
+        else:
+            dh = np.zeros_like(z @ params["P"].T)
+            np.put_along_axis(dh, idx[:, None, :], du[:, None, :], axis=1)
+        # h = z @ P.T  =>  dP = sum_t dh_t z_t^T, dz = dh @ P
+        grads["P"] = np.einsum("btd,btk->dk", dh, z)
+        dz = dh @ params["P"]                                          # (B, T-1, 2d)
+        demb = np.zeros_like(emb)
+        demb[:, :-1, :] += dz[:, :, :d]
+        demb[:, 1:, :] += dz[:, :, d:]
+
+    dE = np.zeros_like(params["E"])
+    np.add.at(dE, ids, demb)
+    grads["E"] = dE
+    return grads
+
+
+def accuracy_f1(params, ids, mask, labels, bigram=False, pool="mean"):
+    """返回 (acc, F1, 预测)。F1 按正类（label=1）算。"""
+    logits, _ = forward(params, ids, mask, bigram, pool)
+    pred = logits.argmax(axis=1)
+    acc = float((pred == labels).mean())
+    tp = int(((pred == 1) & (labels == 1)).sum())
+    fp = int(((pred == 1) & (labels == 0)).sum())
+    fn = int(((pred == 0) & (labels == 1)).sum())
+    prec = tp / max(tp + fp, 1)
+    rec = tp / max(tp + fn, 1)
+    f1 = 2 * prec * rec / max(prec + rec, 1e-12)
+    return acc, f1, pred
+
+
+def train(ids, mask, labels, vocab_size, bigram=False, pool="mean",
+          epochs=30, batch=32, lr=0.05, seed=0):
+    """Adam（第 11 章的老朋友）+ 小批量训练。"""
+    params = init_params(vocab_size, bigram=bigram, seed=seed)
+    m = {k: np.zeros_like(v) for k, v in params.items()}
+    v2 = {k: np.zeros_like(v) for k, v in params.items()}
+    b1, b2, step = 0.9, 0.999, 0
+    rng = np.random.default_rng(seed + 1)
+    n = len(labels)
+    for epoch in range(epochs):
+        order = rng.permutation(n)
+        total, count = 0.0, 0
+        for start in range(0, n - batch + 1, batch):
+            idx = order[start:start + batch]
+            logits, cache = forward(params, ids[idx], mask[idx], bigram, pool)
+            loss, g = softmax_xent(logits, labels[idx])
+            grads = backward(params, cache, g, bigram, pool)
+            step += 1
+            for k in params:
+                m[k] = b1 * m[k] + (1 - b1) * grads[k]
+                v2[k] = b2 * v2[k] + (1 - b2) * grads[k] ** 2
+                mh = m[k] / (1 - b1 ** step)
+                vh = v2[k] / (1 - b2 ** step)
+                params[k] -= lr * mh / (np.sqrt(vh) + 1e-8)
+            total += loss * len(idx)
+            count += len(idx)
+        if epoch % 10 == 0 or epoch == epochs - 1:
+            print(f"    epoch {epoch:2d}  train loss = {total / count:.4f}")
+    return params
+
+
+def grad_check(bigram=False, pool="mean", seed=0):
+    """中心差分梯度检查：嵌入 -> 池化 -> 线性 -> softmax，整条链都要对。"""
+    rng = np.random.default_rng(seed)
+    n_words, dim = 6, 4
+    ids = rng.integers(2, n_words, size=(3, 5))
+    mask = np.ones((3, 5))
+    mask[2, 4] = 0.0                     # 人为留一个 pad 位置，顺便测 mask
+    labels = np.array([0, 1, 1])
+    params = init_params(n_words, dim=dim, bigram=bigram, seed=seed)
+
+    def loss_of(p):
+        logits, _ = forward(p, ids, mask, bigram, pool)
+        return softmax_xent(logits, labels)[0]
+
+    logits, cache = forward(params, ids, mask, bigram, pool)
+    _, g = softmax_xent(logits, labels)
+    grads = backward(params, cache, g, bigram, pool)
+
+    worst = 0.0
+    for key in grads:
+        flat = params[key].reshape(-1)
+        for pos in range(min(5, flat.size)):
+            old = flat[pos]
+            eps = 1e-6
+            flat[pos] = old + eps
+            lp = loss_of(params)
+            flat[pos] = old - eps
+            lm = loss_of(params)
+            flat[pos] = old
+            num = (lp - lm) / (2 * eps)
+            worst = max(worst, abs(num - grads[key].reshape(-1)[pos]))
+    return worst
