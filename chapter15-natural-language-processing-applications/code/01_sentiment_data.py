@@ -115,3 +115,31 @@ def split_dataset(data, ratios=(0.7, 0.15, 0.15), seed=0):
         test += [items[i] for i in idx[n_tr + n_va:]]
     rng.shuffle(train)
     return train, val, test
+
+
+def pad_batch(encoded, max_len=MAX_LEN):
+    """把一个 batch 的变长下标列表 pad 成 (B, T) 的矩阵，返回 (ids, mask)。
+
+    截断用**前** max_len 个词。对情感分类来说结尾往往有总结性的词，
+    截尾可能丢信息，所以真实项目里常用「头 + 尾」各取一半。
+    """
+    B = len(encoded)
+    T = min(max(len(e) for e in encoded), max_len)
+    ids = np.zeros((B, T), dtype=np.int64)          # 0 = <pad>
+    mask = np.zeros((B, T), dtype=np.float64)
+    for i, seq in enumerate(encoded):
+        seq = seq[:T]
+        ids[i, :len(seq)] = seq
+        mask[i, :len(seq)] = 1.0
+    return ids, mask
+
+
+def make_batches(data, vocab, batch_size=32, shuffle=True, seed=0):
+    """按批产出 (ids, mask, labels)。最后一批可能不满，直接丢掉更省事。"""
+    rng = np.random.default_rng(seed)
+    order = rng.permutation(len(data)) if shuffle else np.arange(len(data))
+    for start in range(0, len(order) - batch_size + 1, batch_size):
+        batch = [data[i] for i in order[start:start + batch_size]]
+        ids, mask = pad_batch([vocab.encode(tokens) for tokens, _ in batch])
+        labels = np.array([y for _, y in batch], dtype=np.int64)
+        yield ids, mask, labels
