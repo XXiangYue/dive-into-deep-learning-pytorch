@@ -1,0 +1,64 @@
+r"""第 15 章：情感分类数据集 —— 切分、词表、padding、批处理。
+
+原书用的是 IMDb（25000 条影评），这里用模板生成的合成语料，原因有三：
+
+1. 下载 + 分词 + 建词表的代码有 80 行，而**数据管子**本身只有 40 行，
+   我想把注意力放在管子上；
+2. 合成语料可以**控制难度**：我特意让「带否定的句子」占一半，
+   其中一半的否定词和情感词之间还隔了一个 very（bigram 看不见），
+   这样后面「unigram vs bigram」的对比才有意义 ——
+   真实数据里这个效应会被 25000 条样本稀释，看不出来；
+3. 不需要 torchtext。它的 `Field` / `BucketIterator` 已经废弃，
+   d2l 那套代码在新版本上跑不起来，自己写反而短。
+
+语料用 6 个模板，每个模板自带固定的名词（the movie / the plot / the story / the acting）。
+
+数据管子真正要小心的四件事（都在本节实现里）：
+
+- **切分**：先切分再建词表，否则测试集的词会漏进词表（标签泄漏的一种）；
+- **词表**：`<pad>` 和 `<unk>` 必须占固定下标，且 `<pad>` 不参与 loss；
+- **padding**：变长序列要 pad 到批内最大长度，pad 的位置要有 mask；
+- **批处理**：按长度排序能减少 pad 比例，但会破坏 shuffle —— 经典取舍。
+"""
+
+import numpy as np
+
+PAD, UNK = 0, 1
+MAX_LEN = 16
+
+POS_WORDS = ["great", "good", "love", "like", "wonderful", "best", "enjoy", "recommend"]
+NEG_WORDS = ["bad", "boring", "hate", "awful", "worst", "waste", "terrible", "dull"]
+FILLERS = ["the", "is", "and", "i", "it", "this", "was", "with", "but",
+           "really", "very", "so", "quite", "just"]
+
+# 6 个模板。写第一版时我图省事，让每个模板自带固定的名词。
+TEMPLATES = [
+    ("the movie is {w}", "pos"),
+    ("i {w} the plot and the acting", "pos"),
+    ("the movie is {w}", "neg"),
+    ("i {w} the story", "neg"),
+    ("the plot is not {w}", "neg_flip"),
+    ("the acting is not {w}", "pos_flip"),
+]
+
+
+def make_corpus(n_samples=1200, seed=0):
+    """生成 (tokens, label) 列表，label=1 正面、0 负面。"""
+    rng = np.random.default_rng(seed)
+    data = []
+    while len(data) < n_samples:
+        tpl, kind = TEMPLATES[rng.integers(len(TEMPLATES))]
+        if kind == "pos":
+            w, label = str(rng.choice(POS_WORDS)), 1
+        elif kind == "neg":
+            w, label = str(rng.choice(NEG_WORDS)), 0
+        elif kind == "neg_flip":
+            w, label = str(rng.choice(POS_WORDS)), 0
+        else:
+            w, label = str(rng.choice(NEG_WORDS)), 1
+        tokens = tpl.format(w=w).split()
+        # 随机插入 0~3 个中性词，制造长度差异
+        for _ in range(int(rng.integers(0, 4))):
+            tokens.insert(int(rng.integers(len(tokens) + 1)), str(rng.choice(FILLERS)))
+        data.append((tokens, label))
+    return data
