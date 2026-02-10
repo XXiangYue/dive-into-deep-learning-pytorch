@@ -143,3 +143,45 @@ def make_batches(data, vocab, batch_size=32, shuffle=True, seed=0):
         ids, mask = pad_batch([vocab.encode(tokens) for tokens, _ in batch])
         labels = np.array([y for _, y in batch], dtype=np.int64)
         yield ids, mask, labels
+
+
+if __name__ == "__main__":
+    data = make_corpus(1200)
+    train, val, test = split_dataset(data)
+    vocab = Vocab([tokens for tokens, _ in train], min_freq=1)
+
+    print("== 切分（分层抽样）==")
+    for name, part in (("train", train), ("val", val), ("test", test)):
+        pos = sum(y for _, y in part)
+        print(f"  {name:5s} {len(part):4d} 条，正面 {pos:4d} / 负面 {len(part) - pos:4d}"
+              f"（正面比例 {pos / len(part):.3f}）")
+
+    print("\n== 词表 ==")
+    print(f"  大小 {len(vocab)}（含 <pad>/<unk>），前 10 个：{vocab.itos[:10]}")
+
+    # OOV 率：用训练集建的词表去编码 val/test
+    for name, part in (("val", val), ("test", test)):
+        total = sum(len(t) for t, _ in part)
+        oov = sum(1 for t, _ in part for w in t if w not in vocab.stoi)
+        print(f"  {name:5s} OOV 率 = {oov}/{total} = {oov / total * 100:.2f}%")
+
+    lengths = [len(t) for t, _ in train]
+    print(f"\n== 长度分布（训练集）==")
+    print(f"  min={min(lengths)} max={max(lengths)} mean={np.mean(lengths):.2f} "
+          f"p95={int(np.percentile(lengths, 95))}")
+
+    print("\n== 一个 batch ==")
+    for ids, mask, labels in make_batches(test, vocab, batch_size=4, shuffle=False):
+        print(f"  ids.shape={ids.shape} mask.sum(1)={mask.sum(1).astype(int)}")
+        print(f"  第一句 ids = {ids[0].tolist()}")
+        print(f"  还原成词  = {[vocab.itos[i] for i in ids[0]]}")
+        print(f"  labels = {labels.tolist()}")
+        break
+
+    print("\n== pad 带来的浪费 ==")
+    total_slots = sum(ids.shape[0] * ids.shape[1] for ids, _, _ in
+                      make_batches(train, vocab, batch_size=32, shuffle=False))
+    real = sum(len(vocab.encode(t)) for t, _ in train)
+    print(f"  pad 后总格数 {total_slots}，真实 token {real}，"
+          f"有效占比 {real / total_slots * 100:.1f}%")
+    print("  按长度排序能把有效占比提上去，但会破坏 shuffle 的随机性")
