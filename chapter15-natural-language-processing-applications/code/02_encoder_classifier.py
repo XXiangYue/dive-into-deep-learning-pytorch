@@ -304,3 +304,41 @@ def grad_check(bigram=False, pool="mean", seed=0):
             num = (lp - lm) / (2 * eps)
             worst = max(worst, abs(num - grads[key].reshape(-1)[pos]))
     return worst
+
+
+if __name__ == "__main__":
+    data = make_corpus(1200)
+    train_set, val_set, test_set = split_dataset(data)
+    itos, stoi = build_vocab([t for t, _ in train_set])
+
+    tr = to_ids(train_set, stoi)
+    va = to_ids(val_set, stoi)
+    te = to_ids(test_set, stoi)
+    print(f"词表 {len(itos)}，训练 {len(tr[2])} / 验证 {len(va[2])} / 测试 {len(te[2])} 条")
+
+    configs = [
+        ("unigram-mean", dict(bigram=False, pool="mean")),
+        ("bigram-mean", dict(bigram=True, pool="mean")),
+        ("bigram-max", dict(bigram=True, pool="max")),
+    ]
+
+    print("\n== 梯度检查 ==")
+    for tag, kw in configs:
+        print(f"  {tag:13s} 最大绝对误差 = {grad_check(**kw):.2e}")
+
+    results = {}
+    for tag, kw in configs:
+        print(f"\n== 训练 {tag} ==")
+        params = train(tr[0], tr[1], tr[2], len(itos), epochs=30, **kw)
+        acc_tr, _, _ = accuracy_f1(params, *tr, **kw)
+        acc_va, f1_va, _ = accuracy_f1(params, *va, **kw)
+        acc_te, f1_te, pred = accuracy_f1(params, *te, **kw)
+        results[tag] = (acc_tr, acc_va, f1_va, acc_te, f1_te)
+        print(f"    train acc {acc_tr:.4f} | val acc {acc_va:.4f} F1 {f1_va:.4f} "
+              f"| test acc {acc_te:.4f} F1 {f1_te:.4f}")
+
+    print("\n== 三种编码器的对比 ==")
+    print(f"{'编码器':14s}{'train':>8s}{'val':>8s}{'val F1':>8s}{'test':>8s}{'test F1':>9s}")
+    for tag, (a_tr, a_va, f_va, a_te, f_te) in results.items():
+        print(f"{tag:14s}{a_tr:8.4f}{a_va:8.4f}{f_va:8.4f}{a_te:8.4f}{f_te:9.4f}")
+    print("\n差距全部来自两件事：能不能看到相邻词的顺序、以及池化会不会把它稀释掉。")
