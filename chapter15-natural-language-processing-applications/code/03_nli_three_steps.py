@@ -312,3 +312,124 @@ def backward(params, cache, g_logits, n_feat, mode):
     if mode == "attention":
         grads["w"] = dw_p + dw_h
     return grads
+
+
+def train(ids_pack, vocab_size, n_feat=4, mode="mean",
+          epochs=40, batch=32, lr=0.05, seed=0):
+    """Adam + 小批量。``ids_pack`` 是 (p_ids, p_mask, h_ids, h_mask, labels)。"""
+    p_ids, p_mask, h_ids, h_mask, labels = ids_pack
+    params = init_params(vocab_size, n_feat=n_feat, mode=mode, seed=seed)
+    m = {k: np.zeros_like(v) for k, v in params.items()}
+    v2 = {k: np.zeros_like(v) for k, v in params.items()}
+    b1, b2, step = 0.9, 0.999, 0
+    rng = np.random.default_rng(seed + 1)
+    n = len(labels)
+
+    for epoch in range(epochs):
+        order = rng.permutation(n)
+        total, count = 0.0, 0
+        for start in range(0, n - batch + 1, batch):
+            idx = order[start:start + batch]
+            logits, cache = forward(params, p_ids[idx], p_mask[idx],
+                                    h_ids[idx], h_mask[idx], n_feat, mode)
+            loss, g = softmax_xent(logits, labels[idx])
+            grads = backward(params, cache, g, n_feat, mode)
+            step += 1
+            for k in params:
+                m[k] = b1 * m[k] + (1 - b1) * grads[k]
+                v2[k] = b2 * v2[k] + (1 - b2) * grads[k] ** 2
+                mh = m[k] / (1 - b1 ** step)
+                vh = v2[k] / (1 - b2 ** step)
+                params[k] -= lr * mh / (np.sqrt(vh) + 1e-8)
+            total += loss * len(idx)
+            count += len(idx)
+        if epoch % 10 == 0 or epoch == epochs - 1:
+            print(f"    epoch {epoch:2d}  train loss = {total / count:.4f}")
+    return params
+
+
+def evaluate(params, ids_pack, n_feat=4, mode="mean"):
+    """返回 (acc, 每类召回率, 预测)。"""
+    p_ids, p_mask, h_ids, h_mask, labels = ids_pack
+    logits, _ = forward(params, p_ids, p_mask, h_ids, h_mask, n_feat, mode)
+    pred = logits.argmax(axis=1)
+    acc = float((pred == labels).mean())
+    recalls = [float(((pred == k) & (labels == k)).sum() / max((labels == k).sum(), 1))
+               for k in range(3)]
+    return acc, recalls, pred
+
+
+def grad_check(n_feat=4, mode="mean", seed=0):
+    """中心差分梯度检查。交互层和注意力池化都在里面，一处写错就露馅。"""
+    rng = np.random.default_rng(seed)
+    n_words, dim, B, T = 8, 4, 3, 4
+    p_ids = rng.integers(2, n_words, size=(B, T))
+    h_ids = rng.integers(2, n_words, size=(B, T))
+    p_mask = np.ones((B, T))
+    h_mask = np.ones((B, T))
+    p_mask[0, 3] = 0.0
+    h_mask[2, 3] = 0.0
+    labels = np.array([0, 1, 2])
+    params = init_params(n_words, dim=dim, n_feat=n_feat, mode=mode, seed=seed)
+
+    def loss_of(p):
+        logits, _ = forward(p, p_ids, p_mask, h_ids, h_mask, n_feat, mode)
+        return softmax_xent(logits, labels)[0]
+
+    logits, cache = forward(params, p_ids, p_mask, h_ids, h_mask, n_feat, mode)
+    _, g = softmax_xent(logits, labels)
+    grads = backward(params, cache, g, n_feat, mode)
+
+    worst = 0.0
+    for key in grads:
+        flat = params[key].reshape(-1)
+        for pos in range(min(4, flat.size)):
+            old = flat[pos]
+            eps = 1e-6
+            flat[pos] = old + eps
+            lp = loss_of(params)
+            flat[pos] = old - eps
+            lm = loss_of(params)
+            flat[pos] = old
+            worst = max(worst, abs((lp - lm) / (2 * eps) - grads[key].reshape(-1)[pos]))
+    return worst
+
+if __name__ == "__main__":
+    data = make_nli(1800)
+    train_set, val_set, test_set = split_data(data)
+    itos, stoi = build_vocab(train_set)
+    print(f"词表 {len(itos)}；训练 {len(train_set)} / 验证 {len(val_set)} / 测试 {len(test_set)}")
+
+    tr = pad_pairs(train_set, stoi)
+    va = pad_pairs(val_set, stoi)
+    te = pad_pairs(test_set, stoi)
+    print(f"前提最长 {tr[0].shape[1]}，假设最长 {tr[2].shape[1]}")
+
+    configs = [
+        ("A 只有拼接", dict(n_feat=1, mode="mean")),
+        ("B 加差值", dict(n_feat=2, mode="mean")),
+        ("C 加乘积", dict(n_feat=4, mode="mean")),
+        ("D C+注意力池化", dict(n_feat=4, mode="attention")),
+    ]
+
+    print("\n== 梯度检查 ==")
+    for tag, kw in configs:
+        print(f"  {tag:14s} 最大绝对误差 = {grad_check(**kw):.2e}")
+
+    rows = []
+    for tag, kw in configs:
+        print(f"\n== 训练 {tag} ==")
+        params = train(tr, len(itos), epochs=40, **kw)
+        acc_tr, _, _ = evaluate(params, tr, **kw)
+        acc_va, _, _ = evaluate(params, va, **kw)
+        acc_te, rec_te, _ = evaluate(params, te, **kw)
+        rows.append((tag, acc_tr, acc_va, acc_te, rec_te))
+        print(f"    train {acc_tr:.4f} | val {acc_va:.4f} | test {acc_te:.4f} "
+              f"| 每类召回 {[round(r, 3) for r in rec_te]}")
+
+    print("\n== 三步推理的消融 ==")
+    print(f"{'配置':16s}{'train':>8s}{'val':>8s}{'test':>8s}"
+          f"{'蕴含':>8s}{'矛盾':>8s}{'中立':>8s}")
+    for tag, a_tr, a_va, a_te, rec in rows:
+        print(f"{tag:16s}{a_tr:8.4f}{a_va:8.4f}{a_te:8.4f}"
+              f"{rec[0]:8.3f}{rec[1]:8.3f}{rec[2]:8.3f}")
