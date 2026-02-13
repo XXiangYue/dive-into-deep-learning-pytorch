@@ -138,3 +138,177 @@ def split_data(data, ratios=(0.7, 0.15, 0.15), seed=0):
         out["test"] += [items[i] for i in idx[n_tr + n_va:]]
     rng.shuffle(out["train"])
     return out["train"], out["val"], out["test"]
+
+
+def init_params(vocab_size, dim=DIM, n_class=3, n_feat=4, mode="mean", seed=0):
+    r"""``n_feat`` 是交互特征的份数：1 -> [u;v]，2 -> 加 |u-v|，4 -> 再加 u*v。
+
+    classifier 是**线性**的：$\mathbf{o} = W\mathbf{f} + \mathbf{b}$。
+    故意不加隐层 —— 这样「性能差异」只能来自特征，不会混进容量因素。
+
+    ``mode="attention"`` 时多一个注意力打分向量 $\mathbf{w}$（长度 $d$）。
+    """
+    rng = np.random.default_rng(seed)
+    # 交互特征的份数：1 -> [u;v] 两份，2 -> 再加 |u-v|，4 -> 再加 u*v
+    n_parts = 2 + (1 if n_feat >= 2 else 0) + (1 if n_feat >= 4 else 0)
+    params = {
+        "E": rng.normal(0, 0.1, (vocab_size, dim)),
+        "W": rng.normal(0, 0.1, (dim * n_parts, n_class)),
+        "b": np.zeros(n_class),
+    }
+    if mode == "attention":
+        params["w"] = rng.normal(0, 0.1, dim)
+    return params
+
+
+def pool_mean(emb, mask):
+    r"""平均池化：$\mathbf{u}=\frac{\sum_t m_t\mathbf{e}_t}{\sum_t m_t}$。"""
+    m = mask[:, :, None]
+    u = (emb * m).sum(axis=1) / np.maximum(mask.sum(axis=1, keepdims=True), 1.0)
+    return u, None
+
+
+def pool_attention(emb, mask, w):
+    r"""注意力池化：$\alpha_t=\mathrm{softmax}_t(\mathbf{w}^\top\mathbf{e}_t)$，
+    $\mathbf{u}=\sum_t\alpha_t\mathbf{e}_t$。
+
+    这是「聚合」那一步的另一种做法：不假设每个词一样重要，
+    而是学一个查询向量 $\mathbf{w}$ 给每个词打分。
+    pad 位置的打分设成 $-10^{30}$，softmax 之后权重正好是 0。
+    """
+    s = np.where(mask > 0, emb @ w, -1e30)
+    s = s - s.max(axis=1, keepdims=True)
+    a = np.exp(s) * mask
+    a = a / np.maximum(a.sum(axis=1, keepdims=True), 1e-12)
+    u = np.einsum("bt,btd->bd", a, emb)
+    return u, a
+
+
+def encode(params, ids, mask, mode="mean"):
+    """编码一条序列，返回 (句向量, cache)。cache 里带 ids，反向时散播梯度用。"""
+    emb = params["E"][ids]
+    if mode == "mean":
+        u, a = pool_mean(emb, mask)
+    else:
+        u, a = pool_attention(emb, mask, params["w"])
+    return u, (ids, mask, emb, a)
+
+
+def interact(u, v, n_feat):
+    r"""交互层：把两个句向量拼成交互特征。
+
+    $$\mathbf{f} = [\mathbf{u};\mathbf{v};|\mathbf{u}-\mathbf{v}|;\mathbf{u}\odot\mathbf{v}]$$
+
+    顺序固定，反向传播时按同样的切分还原梯度。
+    """
+    parts = [u, v]
+    if n_feat >= 2:
+        parts.append(np.abs(u - v))
+    if n_feat >= 4:
+        parts.append(u * v)
+    return np.concatenate(parts, axis=1)
+
+
+def forward(params, p_ids, p_mask, h_ids, h_mask, n_feat=4, mode="mean"):
+    """返回 (logits, cache)。"""
+    u, cu = encode(params, p_ids, p_mask, mode)
+    v, cv = encode(params, h_ids, h_mask, mode)
+    f = interact(u, v, n_feat)
+    logits = f @ params["W"] + params["b"]
+    return logits, (u, v, f, cu, cv)
+
+
+def softmax_xent(logits, labels):
+    """返回 (平均损失, dL/dlogits)。"""
+    z = logits - logits.max(axis=1, keepdims=True)
+    p = np.exp(z)
+    p /= p.sum(axis=1, keepdims=True)
+    n = len(labels)
+    loss = float(-np.log(p[np.arange(n), labels] + 1e-12).mean())
+    g = p.copy()
+    g[np.arange(n), labels] -= 1.0
+    g /= n
+    return loss, g
+
+
+def backprop_pool(du, cache, mode, w=None):
+    r"""池化层的反向，返回 (ids, dE 的散播增量, dw 或 None)。
+
+    - 平均池化：$\partial\mathbf u/\partial\mathbf e_t = m_t/L$，梯度平均分配；
+    - 注意力池化：$\mathbf u=\sum_t\alpha_t\mathbf e_t$，所以
+
+      $$\frac{\partial L}{\partial\mathbf e_t}
+        =\alpha_t\frac{\partial L}{\partial\mathbf u}
+        +\frac{\partial L}{\partial\alpha_t}\mathbf w,\qquad
+        \frac{\partial L}{\partial\alpha_t}
+        =\frac{\partial L}{\partial\mathbf u}\cdot\mathbf e_t,$$
+
+      而 $\alpha=\mathrm{softmax}(s)$ 的梯度是
+      $\frac{\partial L}{\partial s_t}
+      =\alpha_t\left(\frac{\partial L}{\partial\alpha_t}
+      -\sum_k\alpha_k\frac{\partial L}{\partial\alpha_k}\right)$。
+      **漏掉最后这个减均值项**是 softmax 反向最常见的错误。
+    """
+    ids, mask, emb, a = cache
+    if mode == "mean":
+        length = np.maximum(mask.sum(axis=1, keepdims=True), 1.0)
+        demb = mask[:, :, None] * du[:, None, :] / length[:, None, :]
+        return ids, demb, None
+
+    demb = a[:, :, None] * du[:, None, :]
+    da = np.einsum("bd,btd->bt", du, emb)
+    correction = (a * da).sum(axis=1, keepdims=True)
+    ds = a * (da - correction)
+    dw = np.einsum("bt,btd->d", ds, emb)
+    demb = demb + ds[:, :, None] * w
+    return ids, demb, dw
+
+
+def backward(params, cache, g_logits, n_feat, mode):
+    r"""反向传播：分类器 -> 交互 -> 池化 -> 嵌入。
+
+    交互层的梯度是这一节的核心：
+
+    $$\frac{\partial L}{\partial \mathbf u}
+      = \mathbf g_{[\mathbf u]} + \mathrm{sign}(\mathbf u-\mathbf v)\odot\mathbf g_{|u-v|}
+        + \mathbf v\odot\mathbf g_{u\odot v},$$
+
+    $$\frac{\partial L}{\partial \mathbf v}
+      = \mathbf g_{[\mathbf v]} - \mathrm{sign}(\mathbf u-\mathbf v)\odot\mathbf g_{|u-v|}
+        + \mathbf u\odot\mathbf g_{u\odot v}.$$
+
+    注意乘积项的梯度是**交叉**的：$\partial(\mathbf u\odot\mathbf v)/\partial\mathbf u=\mathbf v$。
+    这就是「加性模型算不出乘法交互」的另一面 —— 有了它，梯度才能把两个句子绑在一起。
+    """
+    u, v, f, cu, cv = cache
+    grads = {
+        "W": f.T @ g_logits,
+        "b": g_logits.sum(axis=0),
+    }
+    g = g_logits @ params["W"].T
+    d = params["E"].shape[1]
+
+    gu = g[:, :d].copy()
+    gv = g[:, d:2 * d].copy()
+    off = 2 * d
+    if n_feat >= 2:
+        gdiff = g[:, off:off + d]
+        sign = np.sign(u - v)
+        gu += gdiff * sign
+        gv -= gdiff * sign
+        off += d
+    if n_feat >= 4:
+        gprod = g[:, off:off + d]
+        gu += gprod * v
+        gv += gprod * u
+
+    ids_p, demb_p, dw_p = backprop_pool(gu, cu, mode, params.get("w"))
+    ids_h, demb_h, dw_h = backprop_pool(gv, cv, mode, params.get("w"))
+
+    dE = np.zeros_like(params["E"])
+    np.add.at(dE, ids_p, demb_p)
+    np.add.at(dE, ids_h, demb_h)
+    grads["E"] = dE
+    if mode == "attention":
+        grads["w"] = dw_p + dw_h
+    return grads
