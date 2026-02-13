@@ -90,3 +90,51 @@ def make_nli(n_samples=1800, seed=0):
             label = 2
         data.append((prem, hyp, label))
     return data
+
+
+def build_vocab(data):
+    counts = {}
+    for prem, hyp, _ in data:
+        for w in prem + hyp:
+            counts[w] = counts.get(w, 0) + 1
+    words = [w for w, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+    itos = ["<pad>", "<unk>"] + words
+    return itos, {w: i for i, w in enumerate(itos)}
+
+
+def pad_pairs(data, stoi):
+    """把 (premise, hypothesis) 各自 pad 到批内最长，返回 ids/mask/labels。
+
+    NLI 和情感分类不同的地方：这里有**两条**序列，长度不同，
+    所以 mask 也要两份，池化时各算各的。
+    """
+    def one(seqs):
+        T = max(len(s) for s in seqs)
+        ids = np.zeros((len(seqs), T), dtype=np.int64)
+        mask = np.zeros((len(seqs), T))
+        for i, s in enumerate(seqs):
+            ids[i, :len(s)] = s
+            mask[i, :len(s)] = 1.0
+        return ids, mask
+
+    p_ids, p_mask = one([[stoi.get(w, UNK) for w in p] for p, _, _ in data])
+    h_ids, h_mask = one([[stoi.get(w, UNK) for w in h] for _, h, _ in data])
+    labels = np.array([y for _, _, y in data], dtype=np.int64)
+    return p_ids, p_mask, h_ids, h_mask, labels
+
+
+def split_data(data, ratios=(0.7, 0.15, 0.15), seed=0):
+    """分层切分（三类各按比例切）。"""
+    rng = np.random.default_rng(seed)
+    by_label = {0: [], 1: [], 2: []}
+    for item in data:
+        by_label[item[2]].append(item)
+    out = {"train": [], "val": [], "test": []}
+    for items in by_label.values():
+        idx = rng.permutation(len(items))
+        n_tr, n_va = int(len(items) * ratios[0]), int(len(items) * ratios[1])
+        out["train"] += [items[i] for i in idx[:n_tr]]
+        out["val"] += [items[i] for i in idx[n_tr:n_tr + n_va]]
+        out["test"] += [items[i] for i in idx[n_tr + n_va:]]
+    rng.shuffle(out["train"])
+    return out["train"], out["val"], out["test"]
