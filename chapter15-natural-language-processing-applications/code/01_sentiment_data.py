@@ -11,7 +11,12 @@ r"""第 15 章：情感分类数据集 —— 切分、词表、padding、批处
 3. 不需要 torchtext。它的 `Field` / `BucketIterator` 已经废弃，
    d2l 那套代码在新版本上跑不起来，自己写反而短。
 
-语料用 6 个模板，每个模板自带固定的名词（the movie / the plot / the story / the acting）。
+**设计语料时踩过一个坑（值得记下来）**：第一版里
+"the plot is not {正面词}" 用的是固定的名词 plot，
+于是 unigram 模型直接靠 "plot" 这个词就能 94% 准确率 ——
+它学到的是「plot 出现在负面句子里」这个模板偏见，而不是情感。
+修法是**让每个名词在所有模板里都均匀出现**，把名词的信息量打掉。
+这也说明：合成数据的「简单」往往是假象，混杂因子比真实数据更难发现。
 
 数据管子真正要小心的四件事（都在本节实现里）：
 
@@ -28,17 +33,21 @@ MAX_LEN = 16
 
 POS_WORDS = ["great", "good", "love", "like", "wonderful", "best", "enjoy", "recommend"]
 NEG_WORDS = ["bad", "boring", "hate", "awful", "worst", "waste", "terrible", "dull"]
+NOUNS = ["plot", "acting", "story", "movie", "film", "ending", "script", "cast"]
 FILLERS = ["the", "is", "and", "i", "it", "this", "was", "with", "but",
            "really", "very", "so", "quite", "just"]
 
-# 6 个模板。写第一版时我图省事，让每个模板自带固定的名词。
+# 8 个模板，正负各 4 个。关键是 {noun} 在正负模板里**均匀抽样**，
+# 所以名词本身不携带标签信息 —— 第一版没做这件事，unigram 直接 94%。
 TEMPLATES = [
-    ("the movie is {w}", "pos"),
-    ("i {w} the plot and the acting", "pos"),
-    ("the movie is {w}", "neg"),
-    ("i {w} the story", "neg"),
-    ("the plot is not {w}", "neg_flip"),
-    ("the acting is not {w}", "pos_flip"),
+    ("the {noun} is {w}", "pos"),
+    ("i {w} the {noun}", "pos"),
+    ("the {noun} is {w}", "neg"),
+    ("i {w} the {noun}", "neg"),
+    ("the {noun} is not {w}", "neg_flip"),          # 正面词 + not -> 负面
+    ("the {noun} is not {w}", "pos_flip"),          # 负面词 + not -> 正面
+    ("the {noun} is not very {w}", "neg_flip"),     # not 和情感词隔了一个词
+    ("the {noun} is not very {w}", "pos_flip"),
 ]
 
 
@@ -48,6 +57,7 @@ def make_corpus(n_samples=1200, seed=0):
     data = []
     while len(data) < n_samples:
         tpl, kind = TEMPLATES[rng.integers(len(TEMPLATES))]
+        noun = str(rng.choice(NOUNS))          # 每个模板都用同一个名词池
         if kind == "pos":
             w, label = str(rng.choice(POS_WORDS)), 1
         elif kind == "neg":
@@ -56,13 +66,12 @@ def make_corpus(n_samples=1200, seed=0):
             w, label = str(rng.choice(POS_WORDS)), 0
         else:
             w, label = str(rng.choice(NEG_WORDS)), 1
-        tokens = tpl.format(w=w).split()
+        tokens = tpl.format(noun=noun, w=w).split()
         # 随机插入 0~3 个中性词，制造长度差异
         for _ in range(int(rng.integers(0, 4))):
             tokens.insert(int(rng.integers(len(tokens) + 1)), str(rng.choice(FILLERS)))
         data.append((tokens, label))
     return data
-
 
 class Vocab:
     r"""词表：``<pad>=0``、``<unk>=1``，其余按词频降序。
@@ -116,7 +125,6 @@ def split_dataset(data, ratios=(0.7, 0.15, 0.15), seed=0):
     rng.shuffle(train)
     return train, val, test
 
-
 def pad_batch(encoded, max_len=MAX_LEN):
     """把一个 batch 的变长下标列表 pad 成 (B, T) 的矩阵，返回 (ids, mask)。
 
@@ -143,7 +151,6 @@ def make_batches(data, vocab, batch_size=32, shuffle=True, seed=0):
         ids, mask = pad_batch([vocab.encode(tokens) for tokens, _ in batch])
         labels = np.array([y for _, y in batch], dtype=np.int64)
         yield ids, mask, labels
-
 
 if __name__ == "__main__":
     data = make_corpus(1200)
